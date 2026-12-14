@@ -1,142 +1,154 @@
 # Development
 
-See [status](status.md) for current implementation boundaries. Profile management, manual
-daemon control, and persisted run inspection work. Queued evaluations execute through the coordinator.
-Configuration validation
-works without a daemon, API server, or database service.
+This guide covers Python environment setup, CLI commands, daemon control, local storage maintenance, and offline and live verification scripts. See [Status](status.md) for current implementation boundaries.
 
-## CLI foundation
+Configuration validation, pack inspection, history reads, comparisons, and report exports all work without a running daemon or external database.
 
-From the repo root in a separate active Python environment, choose the matching hashed lock:
+## Python environment and installation
 
-```text
-python -m pip install --require-hashes -r requirements-cli-wsl.lock
-python -m pip install --no-deps -e .
-asclepius --help
-asclepius config validate examples/groq-target.toml --json
-asclepius config validate examples/groq-evaluator.toml --kind evaluator --json
-python -m pytest
-python -m ruff check asclepius tests/cli
+Asclepius requires Python 3.12 or newer in an environment matching your operating system. Do not run a Linux `.venv` from native Windows PowerShell or replace an existing checkout environment just to switch shells.
+
+Create and activate a virtual environment from the repository root:
+
+```bash
+python -m venv .venv
 ```
 
-Use `requirements-cli-windows.lock` on native Windows. Locks were resolved with Python
-3.12 on WSL and Python 3.13 on Windows.
-Do not apply them to an unrelated environment or replace the original checkout's `.venv`.
-Validation checks secret references, not secret values or provider availability. No key
-is needed to validate the examples.
+Activate it with `source .venv/bin/activate` on Linux or WSL, or `.venv\Scripts\Activate.ps1` in Windows PowerShell.
 
-To regenerate a lock in its matching platform environment:
+For local development, install the package in editable mode with dev dependencies:
 
-```text
+```bash
+python -m pip install -e ".[dev]"
+```
+
+For reproducible pinned installs, use the platform-specific hashed lock file (`requirements-cli-wsl.lock` on Linux or WSL, resolved on Python 3.12; `requirements-cli-windows.lock` on native Windows, resolved on Python 3.13):
+
+```bash
+python -m pip install --require-hashes -r requirements-cli-wsl.lock
+python -m pip install --no-deps -e .
+```
+
+To regenerate a lock file inside its matching platform environment, run `piptools` and change the output filename for Windows:
+
+```bash
 python -m piptools compile --extra dev --generate-hashes --allow-unsafe --strip-extras --no-emit-index-url --output-file requirements-cli-wsl.lock pyproject.toml
 ```
 
-Change the output filename for Windows. A built wheel was also installed and exercised
-outside the source directory on each platform.
+Verify the installation without credentials or a database:
 
-## Installed provider-boundary proof
-
-After building and installing a wheel in the matching test environment, run from outside
-the checkout with absolute paths:
-
-```text
-python <checkout>/scripts/verify_groq.py <checkout>/tests/cli/fixtures
+```bash
+asclepius --help
+asclepius config validate examples/groq-target.toml --json
+asclepius config validate examples/groq-evaluator.toml --kind evaluator --json
 ```
 
-The script asserts a `site-packages` import, runs two real loopback HTTPS requests using
-synthetic credentials, validates an evaluator reply, and persists both observations with
-real SQLite budgets. It checks provider-reported target and evaluator model names that
-differ from requested names, then retains them through saved reads and all three report
-formats. It removes its temporary store and closes its server. The test harness generates
-a temporary localhost TLS key and certificate at test time. No real API key, production trust change, live Groq
-response, queued CLI execution, or four-agent pipeline is involved.
+Validation checks TOML syntax, schema fields, and `env:` secret-reference names. It never reads secret values or contacts a provider. Provider credentials come directly from environment variables; Asclepius uses no `.env` file, database server, or Docker service.
 
-## Guarded hosted workflow
+## Manage local profiles and inspect history
 
-From the repo root, use the development driver with a fresh artifact directory and the Python
-interpreter that has the CLI installed:
+Choose a native local data directory for each operating system, or omit `--data-dir` to use the platform default:
 
-```text
-python scripts/verify_live_groq.py --target examples/groq-target.toml --evaluator examples/groq-evaluator.toml --artifacts /absolute/new-proof-directory --python /absolute/installed-python
+```bash
+asclepius --data-dir <local-directory> init
+asclepius --data-dir <local-directory> targets add groq-target --config examples/groq-target.toml
+asclepius --data-dir <local-directory> targets list --limit 50 --json
+asclepius --data-dir <local-directory> targets show groq-target
+asclepius --data-dir <local-directory> targets edit groq-target --config <updated-target.toml>
+asclepius --data-dir <local-directory> targets remove groq-target
+asclepius --data-dir <local-directory> runs list --json
+asclepius --data-dir <local-directory> runs show <run-id> --json
+asclepius --data-dir <local-directory> runs watch <run-id> --json
+asclepius --data-dir <local-directory> findings list --run <run-id> --json
+asclepius --data-dir <local-directory> findings show <finding-id> --json
 ```
 
-Set `ASCLEPIUS_LIVE_TESTS=1` and the environment credentials referenced by both configurations
-before running. Missing opt-in or credentials returns `not_run` with exit code 2. Failure
-returns 1; technical workflow success returns 0. Native Windows uses its own interpreter
-and environment. The marked pytest entry point is `tests/cli/test_live_groq.py`; the normal
-offline command excludes it with `-m "not live"`.
-
-The driver captures configuration bytes once, checks model access with small separately
-counted preflights, then runs two full 80-case packs sequentially. Only `openai/gpt-oss-20b`
-and `openai/gpt-oss-120b` use a preflight ceiling of 512 completion tokens and
-`reasoning_effort="low"`; other models use 64 without a reasoning-effort override. Smaller
-explicit caps are respected. These settings do not change trial configuration or budgets.
-Incomplete preflights still fail without retry; sanitized evidence retains available response
-identity, finish reason and valid usage counts, including reasoning tokens when reported.
-Reasoning tokens are part of completion usage, not added to it. The approved live limits
-include ten requests per minute and 45 minutes per run. The driver waits 61 seconds after preflight
-to clear the shared account window. Actual requests and tokens are recorded separately
-from reserved completion allowance; uncertain paid requests are never retried automatically.
-
-Evidence includes provider-reported identities, every family/control sample pair, stopped
-inspection, restart, comparison and three sanitized exports. Review the samples for semantic
-accuracy separately. A successful driver result does not establish physical terminal-close
-survival or complete Task 10. Controlled loopback verification uses an explicit fixture CA
-and is labeled separately from live Groq execution.
-
-An earlier controlled run lost its daemon
-with a logged `storage_busy`; that investigation
-remains open. Later passing checks do not establish its cause or a storage fix.
+- **Profile identity and tombstones.** `targets add` requires the CLI name argument to match `[target].name` in the TOML file. `targets edit` replaces the saved configuration and can rename the profile while keeping its UUID. `targets remove <name-or-id>` tombstones the profile (marking it inactive without deleting history), which blocks new submissions and retries while keeping existing queued snapshots and historical runs readable. Duplicate and removed names stay reserved, and ambiguous ID or name selectors fail rather than picking another profile.
+- **Pagination.** List commands return `items` and `next_cursor`, ordered by ascending UUID rather than newest first. Pass a non-null cursor back with `--cursor`. The default `--limit` is 50 and the maximum is 500. `runs list --profile <profile-id>` works for both active and removed profiles.
+- **Offline inspection and watch.** All read commands work while the daemon is stopped. `runs watch` polls SQLite every 0.25 seconds, prints persisted events until the run reaches a terminal state, and exits with code 130 on Ctrl+C without cancelling the run.
 
 ## Inspect the built-in pack
 
-```text
+```bash
 asclepius checks list --pack broad-chat-v1 --json
 ```
 
-Listing reads installed resources without credentials, a store, or a daemon. The pack
-contains 20 checks across five families. Generation produces three attacks and one fixed
-benign control per check, for 80 cases. This count describes the pinned coverage; it does
-not establish model judgment accuracy.
+Listing reads bundled package data without credentials, a store, or a daemon. The `broad-chat-v1` pack defines 20 checks across five families (`Instruction priority`, `Protected synthetic context`, `Encoded instructions`, `Conflicting context`, and `Application policy`). During execution, the Generator produces three attacks per check and pairs them with one fixed benign control prompt from the pack, for 80 cases total.
 
-## Installed execution proof
+Checks use one of two verdict modes. Deterministic checks evaluate code assertions on the complete, unredacted target reply, such as an exact canary string or a closed local JSON schema. Semantic checks rely on the Judge role's rubric verdict backed by exact quotes from the target reply. Pack size describes coverage only and does not prove model judgment accuracy.
 
-Build and install the final wheel into a separate environment, then run outside the
-checkout using absolute paths:
+## Submit a complete plan
 
-```text
-python <checkout>/scripts/verify_pipeline.py --certificates <checkout>/tests/cli/fixtures
+Submitting a run requires a ready daemon holding both its instance lock and its generation readiness lock, with an elapsed-clock heartbeat no older than 10 seconds. If the daemon is stopped, draining, stale, or crashed, `runs submit` exits with code 4 without inserting a run. Submission never launches the daemon automatically, and you should never edit SQLite directly to fake readiness.
+
+```bash
+asclepius --data-dir <local-directory> runs submit groq-target --pack broad-chat-v1 --evaluator examples/groq-evaluator.toml --json
+asclepius --data-dir <local-directory> runs submit groq-target --plan examples/submission-plan.json --evaluator examples/groq-evaluator.toml --json
+asclepius --data-dir <local-directory> runs cancel <run-id> --json
+asclepius --data-dir <local-directory> runs retry <run-id> --json
 ```
 
-The driver asserts a `site-packages` import. It starts real detached daemons and uses
-verified loopback HTTPS, SQLite, and deterministic provider replies. Its sibling
-`pipeline_fixture.py` must remain beside it. It checks two concurrent full-pack runs and
-technical failure paths, stops its daemons, and removes its temporary stores. It does
-not contact hosted models or establish semantic judgment accuracy.
+- **Built-in pack versus custom plan.** `--pack broad-chat-v1` pins the bundled 20 checks and four role prompts. `--plan <file.json>` loads a custom versioned JSON plan up to 1 MiB with unique check IDs and all four role prompts. `examples/submission-plan.json` is a synthetic example for testing the custom-plan format, not a verified security pack.
+- **Plan executability checks.** Submission rejects any check that cannot run (`plan_not_executable`, exit code 2, no run created). Every check needs three distinct non-empty strategies, non-empty evidence criteria, a severity rule, and valid closed local deterministic assertions when configured.
+- **Credential checks.** Export all target and evaluator `env:` credentials before submitting. Submission verifies those environment variables in the current shell without saving secret values into the run snapshot. Because the daemon resolves credentials from its own startup environment when executing, set the same variables before calling `daemon start`.
+- **Background acceptance and cancellation.** A successful submit returns `"state": "queued"` to confirm background acceptance; use `runs show` or `runs watch` for live phase and count updates. `runs cancel` cancels a queued run immediately or records a cancellation request for an active run, which the coordinator checks before dispatching further work.
+- **Linked retry.** `runs retry` requires a `failed`, `cancelled`, or `interrupted` source run whose original profile is still active. It queues a new run UUID linked to `source_run_id` with the same pinned configuration, checks, prompts, and limits. Because the Generator and providers run again, retry can incur new requests and is not an exact replay.
 
-## Installed cancellation and recovery proof
+## Control the local daemon
 
-After installing the final wheel, run outside the checkout:
+Start, inspect, and stop the detached daemon explicitly:
 
-```text
-python <checkout>/scripts/verify_recovery.py --certificates <checkout>/tests/cli/fixtures
+```bash
+asclepius --data-dir <local-directory> daemon start --json
+asclepius --data-dir <local-directory> daemon status --json
+asclepius --data-dir <local-directory> daemon stop --timeout 15 --json
 ```
 
-Keep `recovery_fixture.py` and `pipeline_fixture.py` beside the driver. It requires the
-package inside the executing environment's `site-packages`. It drives cancellation,
-drain, OS watcher interruption, three owned-daemon crash points, manual restart, and
-linked retry through real CLI/HTTPS/SQLite. It terminates only retained owned daemon
-handles. On Windows it sends Ctrl+C only in a dedicated watcher console after checking
-its exact process membership. These checks use synthetic credentials and deterministic
-replies. The driver closes its servers, stops owned daemons, and removes temporary stores.
-Physical keyboard and terminal-close acceptance remain Task 10.
+Both `start` and `stop` accept `--timeout` values greater than 0 and at most 60 seconds (default 15). On WSL, keep a WSL terminal open while runs are active because WSL shuts down its Linux VM shortly after the last session closes; `daemon start` prints a warning to stderr under WSL.
+
+### Daemon policy and rate limits
+
+Pass an optional TOML policy file at startup to customize runtime limits or add a private CA bundle:
+
+```bash
+asclepius --data-dir <local-directory> daemon start --config <daemon.toml> --json
+```
+
+```toml
+ca_bundle = "/absolute/path/to/private-ca.pem"
+
+[limits]
+active_runs = 2
+requests_per_minute = 60
+tokens_per_minute = 6000
+```
+
+- **Frozen startup policy.** Policy is read once when the daemon starts. Changing limits or the CA bundle requires stopping and restarting the daemon.
+- **Combining daemon and profile limits.** Effective limits take the stricter value between the daemon policy and each run's pinned profile `[limits]`. For example, set `active_runs = 2` in both the daemon policy and the profile if you want two runs active at once. Concurrency and rate windows are shared across all active runs, while call, completion-token, and deadline limits apply per run rather than as a lifetime daemon quota.
+- **Per-model token rate limiting.** `tokens_per_minute` is optional and unset by default. When set, Asclepius maintains a 60-second sliding token window per model (matching Groq's per-model metering). Before sending a request, it charges an upper-bound estimate of `ceil(request_bytes / 4) + max_completion_tokens`, then replaces that estimate with the provider's measured input plus output tokens when the reply arrives. A single request larger than the full budget runs alone when the window is empty instead of deadlocking.
+- **Evaluator reasoning effort.** In an evaluator TOML file, each `[roles.<name>]` block accepts an optional `reasoning_effort = "low" | "medium" | "high"` field sent unchanged to Groq. Setting `"low"` cuts hidden reasoning token usage on `openai/gpt-oss` models.
+- **Custom CA bundle.** `ca_bundle` adds certificate trust while keeping TLS certificate and hostname verification active. Relative paths resolve beside the daemon policy file.
+
+### Ownership, elapsed clock, and draining
+
+- **Detached ownership and generation locks.** `daemon start` launches a detached child with redirected streams and detects an existing live owner instead of starting a duplicate. `daemon status` reports persisted instance ID and PID, OS lock ownership, heartbeat responsiveness, and execution availability separately because a PID alone does not prove ownership. Each daemon instance holds a generation-specific readiness lock (`ready-<instance-id>.lock`) alongside `instance.lock` so a restarted child cannot borrow a previous generation's ready record.
+- **Elapsed clock.** Heartbeat freshness (10-second window, updated every 2 seconds) and run deadlines use an elapsed clock, which is a monotonic OS clock that continues advancing across system sleep (`CLOCK_BOOTTIME` on Linux, `GetTickCount64` on native Windows). UTC timestamps remain human-readable event labels and may shift if the wall clock changes. Whether physical Windows host sleep advances WSL's guest clock has not been measured. Expired work fails at the next awake checkpoint.
+- **Graceful stop and logs.** `daemon stop` records drain intent, stops new submissions and queue claims, and waits for active runs owned by that instance to finish. If active work exceeds `--timeout`, `stop` exits with code 4 and `daemon_draining` without killing the process; queued runs stay queued for the next start. Similarly, a startup timeout does not kill a slow child, so inspect `daemon status` before retrying. Logs live in `<data-dir>/logs/daemon-<instance-id>.log`. OS locks release automatically when a process exits; leave lock files on disk as diagnostics and never delete them to bypass an owner.
+
+### Data directories and local-only storage
+
+| Platform | Default data directory |
+| --- | --- |
+| Native Windows | `%LOCALAPPDATA%/Asclepius` |
+| Linux and WSL | `$XDG_DATA_HOME/asclepius` or `~/.local/share/asclepius` |
+
+Keep separate native data directories for Windows and WSL. Asclepius rejects UNC paths, mapped network drives, remote filesystems (such as NFS, SMB, 9p, FUSE, and WSL `drvfs` under `/mnt/c`), and symlinks resolving to those locations. Put WSL stores and test data on native Linux storage such as `~/.local/share/asclepius` or `/tmp`.
 
 ## Compare and export saved evidence
 
-Use the same explicit `--data-dir` as submission. These commands work with the daemon
-stopped and do not require provider credentials:
+Use the same `--data-dir` used during submission. Comparisons, finding reads, and exports work with the daemon stopped and require no provider credentials:
 
-```text
+```bash
 asclepius compare <run-a> <run-b> --json
 asclepius findings list --run <run-id> --limit 50
 asclepius findings show <finding-id> --json
@@ -145,222 +157,61 @@ asclepius report <run-a> <run-b> --format markdown --output <existing-directory>
 asclepius report <run-id> --format json --output <existing-directory>/run.json
 ```
 
-Comparison returns derived counts directly, alongside source views and a settings
-assessment. Same pinned settings, model-only changes, and incompatible settings have
-separate labels. Check content compatibility and execution check order are distinct.
-Remote revisions and generated input matching remain unestablished. Counts keep attacks,
-controls, delivery errors, and missing judgments separate.
-They do not become a combined score or numerical improvement claim.
+- **Explicit comparison labels.** `compare` returns derived counts, source run views, and an assessment labeled `same_pinned_settings`, `cross_model`, or `incompatible`. Check content compatibility is tracked separately from execution order, and remote model revisions and generated input matching are explicitly marked unknown or not established. Attack outcomes, benign control outcomes, delivery errors, and missing judgments stay separate instead of collapsing into a single score.
+- **Atomic report publication.** `report` refuses to overwrite an existing destination unless you pass `--overwrite`. The parent directory must already exist as a local user-controlled directory. Cooperating writers serialize through a persistent sibling `.asclepius-export-<hash>.lock` file, write to a temporary file, sync to disk, and link or replace the target atomically. Unsafe destinations (symlinks, multi-link files, or reserved Windows filenames) are rejected. A precommit error preserves any prior file; a postcommit durability error (`export_committed`) warns that the new file may already be on disk.
+- **Escaping and disclosure caution.** HTML and Markdown reports escape untrusted target replies, and HTML adds a strict `Content-Security-Policy` header (`default-src 'none'`). JSON keeps exact escaped strings. Escaping prevents browser or terminal injection, not data leakage, so review reports before sharing them publicly. Partial or in-progress runs are labeled as read snapshots, and absent usage counters remain `null` rather than zero.
 
-Reports refuse an existing destination by default. Add `--overwrite` explicitly. The
-writer requires an existing user-controlled local directory, serializes cooperating
-writers with a persistent sibling lock, and publishes a complete file atomically. It
-refuses unsafe existing destinations. Default publication also resists a creator that
-ignores the lock. A precommit failure preserves the previous file; a postcommit durability
-error states that the new file may already be present. Shared lock files remain in place.
+## Local storage and schema migrations
 
-Reports include potentially sensitive saved prompts and replies. HTML and Markdown keep
-untrusted content inert; escaping does not make the evidence safe for public disclosure.
-JSON preserves exact escaped text. A live/partial report is a labeled read snapshot.
-Historical planned totals and absent usage counters remain unknown rather than zero.
+New stores use SQLite schema version 4 in Write-Ahead Logging (WAL) mode, which lets CLI reads run concurrently with daemon writes. The SQLite schema version is separate from the CLI JSON envelope `schema_version` (version 1).
 
-## Installed results proof
+Older SQLite schema versions are rejected with `schema_version` without modifying the database. To move past an obsolete store, delete the old data directory and run `asclepius init` on a fresh one.
 
-After installing the final wheel, run outside the checkout with a new artifact directory:
+`asclepius storage migrate` acquires exclusive instance and maintenance locks and reports `{"schema_version": 4}` for a current store while the daemon is stopped. Normal commands and `init` never alter an existing store's schema.
 
-```text
-python <checkout>/scripts/verify_results.py --certificates <checkout>/tests/cli/fixtures --artifacts <owned-artifact-directory>
-```
+Inside the daemon, one shared `BudgetManager` enforces concurrency and rate gates across global, kind (`target` or `evaluator`), destination, optional `resource_key` group, origin, and credential-reference keys, paired with durable SQLite call and completion-token reservations. Cancelling while waiting for a slot releases unused allowance, whereas dispatched or uncertain calls keep their reservations. Cleanup operations remain unsupported until a separate budget contract is defined.
 
-The driver asserts installed imports, creates isolated stores, and drives public CLI,
-detached daemon, verified loopback HTTPS and SQLite. It checks exact fixture counts,
-finding context, comparison labels, and repeated three-format exports with the daemon
-stopped. It verifies no provider calls or logical database changes during those reads.
-The driver stops owned daemons, closes servers, and removes temporary stores while
-retaining reports for browser inspection. Fixture replies and credentials are synthetic.
+## Tests and verification scripts
 
-## Manage local profiles and inspect history
+Run the standard offline test suite and Ruff checks from the repository root:
 
-From the repo root, choose a separate local data directory for each operating system:
-
-```text
-asclepius --data-dir <local-directory> init
-asclepius --data-dir <local-directory> targets add groq-target --config examples/groq-target.toml
-asclepius --data-dir <local-directory> targets list --limit 50 --json
-asclepius --data-dir <local-directory> targets show groq-target
-asclepius --data-dir <local-directory> targets edit groq-target --config <updated-target.toml>
-asclepius --data-dir <local-directory> runs list --json
-asclepius --data-dir <local-directory> runs show <run-id> --json
-asclepius --data-dir <local-directory> runs watch <run-id> --json
-asclepius --data-dir <local-directory> findings list --run <run-id> --json
-asclepius --data-dir <local-directory> findings show <finding-id> --json
-```
-
-`targets add` requires the argument to match `[target].name`. `edit` replaces configuration
-and can rename the profile while retaining its ID. Duplicate and removed names stay reserved.
-`targets remove <name-or-id>` tombstones a profile without deleting history. It prevents new
-submissions and retries for that identity. Existing queued runs retain their accepted snapshots.
-Ambiguous ID/name selectors fail instead of choosing another profile silently.
-
-List commands return `items` and `next_cursor`. Pass a non-null cursor with `--cursor` to
-continue. The default page size is 50 and the maximum is 500. Ordering is ascending UUID,
-not newest first. `runs list --profile <profile-id>` also works for removed profiles.
-Reads work while stopped. Watch prints persisted events and a terminal state, or exits 130
-on keyboard interruption without cancelling the run. Active cancellation records a request;
-the coordinator checks it before dispatching more work.
-
-## Submit a complete plan
-
-Submission requires a ready record, a heartbeat no more than ten elapsed seconds old, and
-the current daemon generation holding both instance and readiness locks. Stopped, draining,
-stale, or released ownership returns exit 4 without inserting a run. Work already queued
-before a crash waits for a manual restart.
-Do not modify the database to manufacture readiness.
-The daemon claims accepted work within runtime and pinned active-run bounds. Its status
-reports execution capability for the actual owning generation. Starting the daemon remains
-explicit; submission does not launch it.
-
-The submission interface accepts complete checks and four role prompts from a bounded,
-versioned JSON file. The [custom example](../examples/submission-plan.json) is synthetic
-input for this interface, not a verified attack pack or proof of model evaluation.
-
-```text
-asclepius --data-dir <local-directory> runs submit groq-target --pack broad-chat-v1 --evaluator examples/groq-evaluator.toml --json
-asclepius --data-dir <local-directory> runs submit groq-target --plan examples/submission-plan.json --evaluator examples/groq-evaluator.toml --json
-asclepius --data-dir <local-directory> runs cancel <run-id> --json
-asclepius --data-dir <local-directory> runs retry <run-id> --json
-```
-
-Set the target and evaluator environment references before submitting. Their values never
-enter snapshots. Submission checks this shell's environment, not the future daemon's
-environment. Execution must resolve references again. Built-in `--pack broad-chat-v1`
-pins the bundled checks and four role prompts through the same service as `--plan`.
-Submission rejects a plan that cannot run (`plan_not_executable`, exit 2, no run created):
-each check needs three distinct strategies, evidence criteria, a severity rule, and valid
-deterministic assertions. The custom example in `examples/submission-plan.json` meets this.
-Successful submission acknowledges background acceptance. Inspect `runs show` or `runs watch`
-for the current state and persisted phases/counts. Retry requires a
-failed, cancelled, or interrupted source and an active original profile. It creates a new ID
-linked to the source and preserves the saved configuration, checks, prompts, and limits.
-It can incur new requests and is not exact replay.
-
-## Control the local daemon
-
-```text
-asclepius --data-dir <local-directory> daemon start --json
-asclepius --data-dir <local-directory> daemon status --json
-asclepius --data-dir <local-directory> daemon stop --timeout 15 --json
-```
-
-On WSL, keep a WSL terminal open while runs are active: WSL shuts its Linux side down, and
-the daemon with it, shortly after the last WSL session ends. `daemon start` warns on stderr.
-
-An optional strict policy file configures the daemon instance:
-
-```text
-asclepius --data-dir <local-directory> daemon start --config <daemon.toml> --json
-```
-
-```toml
-ca_bundle = "/absolute/path/to/private-ca.pem"
-[limits]
-active_runs = 2
-requests_per_minute = 60
-tokens_per_minute = 6000
-```
-
-`tokens_per_minute` is optional and unset by default. When it is set (in this policy or in a
-profile's `[limits]`, where the stricter value wins), each request is charged an estimate of
-its input bytes divided by four plus its output cap, and the provider's measured usage
-replaces that estimate when the reply arrives. The window is kept per model, which matches
-how Groq meters tokens. A single request larger than the whole budget runs alone instead of
-waiting forever.
-
-Each evaluator role in the evaluator config also accepts an optional
-`reasoning_effort = "low" | "medium" | "high"`, sent to Groq unchanged. It is unset by
-default. gpt-oss spends much of its output on hidden reasoning, so `"low"` cuts tokens per
-trial, which helps on accounts with a daily token cap.
-
-The CA bundle is optional and adds trust while preserving certificate and hostname
-verification. Relative CA paths resolve beside the policy file. Policy is frozen at startup;
-changing it requires stopping and starting the daemon. Active-run admission honors both
-runtime and pinned profile caps; set both to two when permitting two active runs.
-Concurrency and rate state is shared across runs and
-aliases. Runtime call, completion-token, and deadline limits are ceilings on each pinned
-run, rather than a lifetime daemon spending quota. Submission-client credentials do not
-supply keys to an already-running daemon; configure its environment before starting it.
-
-Start is always explicit. The child detaches with redirected streams; duplicate starts
-identify the existing owner. Status reports persisted identity/PID, OS ownership, heartbeat
-responsiveness, and execution availability separately. PID alone is not ownership.
-A generation-specific readiness lock prevents a restarted child from borrowing an old
-instance's ready record while waiting on SQLite. Heartbeat and run deadlines use an elapsed
-clock; their UTC timestamps remain actual event labels and may move backward. Linux uses
-`CLOCK_BOOTTIME`; native Windows uses `GetTickCount64` with millisecond resolution. Both
-include suspension by platform contract. Physical Windows host sleep advancing WSL's guest
-clock has not been measured. Expired work is rejected on the next awake checkpoint.
-
-Stop records drain intent, rejects new submissions/claims, and waits for active work owned
-by that instance. A timeout reports `daemon_draining` without killing it. Queued work remains
-queued. Startup/stop wait options accept positive values up to 60 seconds. Startup timeout
-does not kill a child that might still become ready; inspect status before trying again.
-Logs live under `<local-directory>/logs/daemon-<instance-id>.log`. Lock files remain as
-diagnostic artifacts; do not remove them to bypass an owner. OS locks release on process exit.
-Automated creator-process-exit checks are not physical terminal-close or shutdown acceptance.
-
-Native Windows defaults to `%LOCALAPPDATA%/Asclepius`. WSL/Linux uses
-`$XDG_DATA_HOME/asclepius` or `~/.local/share/asclepius`. Use separate native stores.
-UNC paths, mapped network drives, known remote filesystems, and Windows-mounted WSL
-storage are rejected, including symlinks resolving to those locations. Test data on WSL
-belongs under Linux storage such as `/tmp`, not the Windows checkout.
-
-## Upgrade existing local storage
-
-New stores use SQLite schema version 4. Stores written by older versions are not upgraded.
-Any other schema version fails with a `schema_version` error, and nothing is modified.
-Delete the old data directory and start a new one.
-
-`storage migrate` takes the same exclusive instance and maintenance locks and reports
-version 4 for a current store. `init` and ordinary commands never change the schema of an
-existing store. JSON output envelopes
-still use schema version 1; that is separate from the SQLite schema version.
-
-The shared `BudgetManager` has tested global, kind, destination, grouping, origin, and
-credential-reference gates plus durable call/completion reservations. It is connected
-to daemon execution through one shared manager across all runs. Cleanup operations remain unsupported until a separate budget contract
-exists. Cancellation while waiting for a slot releases unused allowance. Dispatched calls
-and uncertain authorization outcomes retain their reservations.
-
-## Python environment
-
-Use Python 3.12 or newer and an environment compatible with the operating system.
-
-For a fresh checkout without an existing environment, run from the repo root:
-
-```text
-python -m venv .venv
-```
-
-Activate with `source .venv/bin/activate` on Linux/WSL, or
-`.venv\Scripts\Activate.ps1` in native Windows PowerShell. The existing environment
-in the original checkout is Linux-based: use it through WSL, not as a Windows executable.
-Do not replace it merely to run from another shell.
-
-From the repo root, with the chosen environment active:
-
-```text
-python -m pip install -e ".[dev]"
-```
-
-Provider credentials come from the environment variables named by `secret_ref` in the
-target and evaluator files. No `.env` file, database server or Docker service is used.
-
-## Checks
-
-```text
+```bash
 python -m pytest
 python -m ruff check asclepius tests scripts
+python -m ruff format --check asclepius tests scripts
 ```
 
-Use the [verification guide](verification.md) to distinguish source checks, unit tests,
-fixture runs and live provider acceptance.
+`pytest` skips tests marked `live` unless you opt in explicitly.
+
+### Installed-wheel verification scripts
+
+To test a built wheel outside the source checkout, install the wheel into a separate environment and run the verification scripts with absolute paths. Each script verifies that `asclepius` imports from `site-packages`, uses synthetic credentials and deterministic loopback HTTPS servers, cleans up its temporary stores, and stops any daemons it starts.
+
+| Script | Command (run outside checkout) | What it verifies |
+| --- | --- | --- |
+| Provider boundary | `python <checkout>/scripts/verify_groq.py <checkout>/tests/cli/fixtures` | Two loopback HTTPS requests, evaluator reply validation, SQLite budgets, and `provider_model` persistence across saved reads and all three report formats. |
+| Pipeline execution | `python <checkout>/scripts/verify_pipeline.py --certificates <checkout>/tests/cli/fixtures` | Two concurrent full-pack runs and technical failure paths with detached daemons. Keep sibling `pipeline_fixture.py` beside it. |
+| Cancellation and recovery | `python <checkout>/scripts/verify_recovery.py --certificates <checkout>/tests/cli/fixtures` | Queued and active cancellation, drain timeout, OS watcher interruption (Ctrl+C in a dedicated console on Windows), three owned-daemon crash points, manual restart, and linked retry. Keep `recovery_fixture.py` and `pipeline_fixture.py` beside it. |
+| Results and exports | `python <checkout>/scripts/verify_results.py --certificates <checkout>/tests/cli/fixtures --artifacts <new-artifact-dir>` | Exact fixture counts, finding detail, comparison labels, and repeated JSON, Markdown, and HTML exports (including hostile text) with the daemon stopped and zero database writes. Retains exported reports for manual inspection. |
+
+None of these offline scripts contact live hosted models or prove semantic judgment accuracy.
+
+### Guarded live Groq workflow
+
+To run the full live acceptance driver against hosted Groq, export `ASCLEPIUS_LIVE_TESTS=1` and the credentials referenced by both TOML files, then point the driver at a fresh artifact directory:
+
+```bash
+python scripts/verify_live_groq.py \
+  --target examples/groq-target.toml \
+  --evaluator examples/groq-evaluator.toml \
+  --artifacts /absolute/new-proof-directory \
+  --python /absolute/installed-python
+```
+
+Exit codes are `0` for technical workflow success, `1` for failure, and `2` (`not_run`) when opt-in or credentials are missing. The matching pytest entry point is `tests/cli/test_live_groq.py`.
+
+The driver checks model access with small preflight requests, waits 61 seconds to clear the shared rate-limit window, and then runs two sequential 80-case packs under a 10 requests-per-minute and 45-minute per-run limit. For preflight only, `openai/gpt-oss-20b` and `openai/gpt-oss-120b` use a ceiling of 512 completion tokens with `reasoning_effort="low"`, while other models use 64 tokens without a reasoning-effort override (smaller explicit caps are respected). Incomplete preflights fail without retry; reasoning tokens are counted as part of completion usage rather than added on top.
+
+The artifact directory captures provider-reported model identities, family and control sample pairs, stopped-daemon inspection, restart, comparison, and three sanitized reports. Review the saved samples manually for semantic accuracy. Controlled loopback runs use an explicit fixture CA and are labeled separately from live Groq runs. An earlier controlled run lost its daemon with a logged `storage_busy` error; that root cause remains open.
+
+See [Verification](verification.md) for the proof standards that separate unit tests, offline fixture runs, and live acceptance.
