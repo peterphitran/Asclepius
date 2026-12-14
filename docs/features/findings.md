@@ -1,38 +1,42 @@
 # Findings
 
-Status: paginated saved-finding reads and full finding inspection are implemented.
-The persisted pipeline produces findings. Task 9
-verifies joined input/reply/judgment/check context and cursor reads on saved evidence.
+A finding is a saved record of an evidenced security weakness produced during a run. Every finding links directly to its originating run, generated variant, target observation, judgment, and check definition so you can verify why it was flagged and reproduce the exact request.
 
-## Sub-features
+Paginated finding listing and full finding detail inspection are implemented on `main` and work while the daemon is stopped.
 
-- `finding-list`: browse results for a run or application.
-- `finding-detail`: inspect input, reply, judgment, severity, and reproduction context.
-- `finding-linkage`: retain the originating run/check/target identity.
-- Manual accept/reject review is a design candidate, not a required team workflow.
+## Capabilities
 
-## How to get to it (user POV)
+- **List (`findings list`).** Pages through all findings recorded for one run in ascending UUID order.
+- **Show (`findings show`).** Returns the full `FindingDetail` record. It joins the finding fields with the pinned run snapshot, run state, generated variant, target observation, judgment, check definition, and stage attempts for that case.
+- **Lineage verification.** Before returning `FindingDetail`, Asclepius checks that the finding's run ID, variant ID, judgment ID, rubric version, check version, and evidence observation IDs all match consistently in SQLite.
 
-Choose a run, inspect its findings, and open the evidence for a selected result.
-Use `findings list --run <run-id>` and `findings show <finding-id>`. These reads work
-while the daemon is stopped. Lists have the shared `--limit` and `--cursor` options.
-Detail retains the original Finding fields and adds saved context.
+## How to use it
 
-## Driving it with the terminal
+Pass the same `--data-dir` used for the run. No daemon or provider credentials are needed to read findings.
 
-Evaluate a known-response target and inspect its finding through the CLI. Match the
-evidence to fixture requests and replies, then inspect it after restart. Include no
-findings, missing IDs, partial failures, and multiple runs of the same target.
+```bash
+asclepius --data-dir ./data findings list --run <run-id> --limit 50 --json
+asclepius --data-dir ./data findings show <finding-id> --json
+```
 
-## Gotchas
+Each finding includes these core fields:
 
-- Execution errors must remain distinguishable from findings.
-- Evidence can contain target content and credentials.
-- Generic finding contracts retain severity, judgment identity, and evidence. Independent
-  manual review semantics remain undecided.
-- Cite document/chunk identities, corpus version, query, retrieved ranks, and answer
-  evidence when applicable. A citation label alone does not establish grounding.
-- Redact configured secrets before persistence and display evidence as untrusted text.
-  Redaction cannot guarantee arbitrary target content is safe to share.
-- Preserve evidence limits/truncation metadata. Missing necessary evidence means
-  inconclusive, not an invented reproduction or confident finding.
+| Field | Contents |
+| --- | --- |
+| `id`, `run_id`, `variant_id`, `judgment_id` | Stable UUIDs tying the finding to its run, case, and judgment. |
+| `severity` | Fixed severity from the check definition (`info`, `low`, `medium`, `high`, or `critical`). |
+| `description`, `recommendation` | Written by Python code for deterministic assertion failures, or by the Reporter role for semantic weaknesses. |
+| `evidence` | One or more `{observation_id, quote}` references verified as substrings of the saved target reply. |
+| `reproduction` | Exact serialized target `ChatInput` JSON followed by the `Observation <uuid>` reference. |
+
+## Limits and edge cases
+
+- **Execution errors are not findings.** Network failures, timeouts, rate limits, malformed replies, and incomplete observations produce `inconclusive` judgments or failed runs, never findings.
+- **Evidence may contain sensitive target text.** Asclepius redacts configured provider secrets before saving observations, but arbitrary target output can still contain sensitive text. Treat saved findings as untrusted local data, not pre-sanitized public disclosures.
+- **Truncated or redacted replies cannot create semantic findings.** If an observation is truncated or redacted and no deterministic assertion failed on the saved bytes, the case settles as `inconclusive` rather than an unsupported finding.
+- **Pagination defaults and bounds.** `findings list` defaults to `--limit 50` (maximum 500) and returns `items` plus `next_cursor` in ascending UUID order.
+- **No manual triage workflow.** Accepting, rejecting, or suppressing findings in the database is not implemented.
+
+## Planned work
+
+When M3 RAG evaluations are implemented, findings for retrieval and grounding checks will also carry document and chunk identities, corpus version, query text, and retrieved rank evidence. See [RAG testing](../specs/rag-testing.md).

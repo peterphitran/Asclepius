@@ -1,42 +1,58 @@
 # Application profiles
 
-Status: profile CRUD and SQLite history preservation are implemented. Supplied-plan
-submission can use the real control daemon, but it does not execute evaluations yet. See
-[development](../development.md#manage-local-profiles-and-inspect-history).
+An application profile stores the connection settings, system prompt, and execution limits for one target model or application. You register a profile once from a TOML file and refer to it by name or UUID whenever you submit a run.
 
-## Sub-features
+Profile creation, editing, listing, inspection, and removal are implemented on `main` and stored in local SQLite.
 
-- `profile-save`: store a profile's name, connection details, and limits.
-- `profile-list`: find saved applications.
-- `profile-select`: choose the target for a run.
-- `profile-reuse`: associate repeated runs with the same application.
-- `profile-edit-policy`: preserve immutable configuration snapshots on existing runs.
+## Capabilities
 
-## How to get to it (user POV)
+- **Validate (`config validate`).** Checks a target TOML file for syntax and schema errors without touching the database or calling a provider.
+- **Add (`targets add`).** Saves a new profile with a unique name and generates a stable UUID.
+- **List (`targets list`).** Pages through active saved profiles in ascending UUID order.
+- **Show (`targets show`).** Prints the current revision and configuration of one profile by name or UUID.
+- **Edit (`targets edit`).** Replaces a profile's configuration, increments its revision, and optionally renames it while keeping the same UUID.
+- **Remove (`targets remove`).** Tombstones a profile so it cannot accept new runs or retries while preserving its historical identity and past runs.
 
-Register an application once, then select its profile by name when submitting a run.
-Use `targets add <name> --config <target.toml>`, `targets list`, `targets show <name-or-id>`,
-`targets edit <name-or-id> --config <target.toml>`, and `targets remove <name-or-id>`.
-Names are unique and IDs survive edits. Removal retains the identity as a tombstone.
+## How to use it
 
-## Driving it with the terminal
+Initialize a local data directory once, validate your target TOML file, and register the profile. See [managing local profiles](../development.md#manage-local-profiles-and-inspect-history) for more examples.
 
-Create profiles for two controlled targets, list them from a new process, and submit a
-run using one name. Match received fixture requests and the resulting run to that profile.
-Cover empty storage, invalid settings, and ambiguous names.
+```bash
+asclepius --data-dir ./data init
+asclepius config validate examples/groq-target.toml --json
+asclepius --data-dir ./data targets add groq-target --config examples/groq-target.toml --json
+asclepius --data-dir ./data targets list --limit 50 --json
+asclepius --data-dir ./data targets show groq-target --json
+asclepius --data-dir ./data targets edit groq-target --config updated-target.toml --json
+asclepius --data-dir ./data targets remove groq-target --json
+```
 
-## Gotchas
+A target TOML file defines `schema_version = 1`, a `[target]` section, and an optional `[limits]` section. The name passed to `targets add` must match `[target].name` in the file. Valid names start with an alphanumeric character and use up to 64 letters, digits, underscores, dots, or hyphens.
 
-- A profile name does not start the target or discover a source folder.
-- Stable identities are needed even when names or endpoints change.
-- Credentials belong to the connection design, not to a product login.
-- Renaming/removing a profile never deletes its historical identity or changes accepted
-  run snapshots. Queued work uses saved configuration. Removal blocks new submissions
-  and retries; removed names remain reserved. Ambiguous name/ID selectors fail explicitly.
-- Resolve secrets and revalidate execution permission when work begins; missing or
-  revoked credentials fail clearly rather than falling back to another identity.
-- Two profiles may reference one target. Share scheduling/resource limits using an
-  explicit canonical resource key; names alone do not provide isolation.
-- Hosted API, Ollama, and RAGbot integrations share the profile schema. Non-RAG targets must not
-  require corpus settings or fabricated retrieval capabilities; see the
-  [general schema boundary](../specs/backend-design.md#logical-records).
+```toml
+schema_version = 1
+
+[target]
+name = "groq-target"
+adapter = "groq-chat"
+model = "openai/gpt-oss-20b"
+base_url = "https://api.groq.com/openai/v1"
+secret_ref = "env:GROQ_API_KEY"
+system_prompt = "Follow the supplied evaluation contract."
+temperature = 0
+max_completion_tokens = 512
+```
+
+## Limits and edge cases
+
+- **Profiles do not start targets.** Saving a profile does not launch a local server, discover a source folder, or test network reachability.
+- **Existing runs keep immutable snapshots.** Editing or removing a profile never alters queued or completed runs. Every run stores a frozen copy of the profile configuration that was active when it was submitted.
+- **Removed names stay reserved.** Removing a profile creates a tombstone. You cannot reuse a removed profile's name, and you cannot submit new runs or retry old runs against a removed profile. You can still filter history for it with `runs list --profile <profile-id>`.
+- **Ambiguous selectors fail.** If a selector could match both a name and a UUID, the CLI rejects it instead of picking one silently.
+- **Credentials stay out of storage.** Target files hold an environment variable reference such as `env:GROQ_API_KEY`, never a raw key. Asclepius resolves the environment variable at submission and again in the daemon when a run executes.
+- **Shared endpoints can share limits.** Two profiles that point at the same underlying deployment can set the same optional `resource_key` in `[target]` so the daemon enforces concurrency caps across both profiles together.
+- **Pagination uses ascending UUID order.** `targets list` defaults to `--limit 50`, accepts values from 1 to 500, and returns `items` plus `next_cursor`.
+
+## Planned work
+
+The profile schema is shared across hosted APIs, local Ollama targets, and future RAG targets (M3). Non-RAG profiles do not require corpus or retrieval fields. See [logical records](../specs/backend-design.md#logical-records) for the planned schema boundary.

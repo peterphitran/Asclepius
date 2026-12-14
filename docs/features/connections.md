@@ -1,85 +1,68 @@
 # Target connections
 
-Status: partial. Groq chat boundaries and queued CLI execution are implemented and verified
-with deterministic HTTPS providers. Hosted-model acceptance remains unverified.
+Target connections handle HTTP requests, authentication, redaction, and response parsing between Asclepius and the model you are testing, as well as the Groq models that run the four evaluator roles.
 
-## Sub-features
+Hosted Groq chat targets (`groq-chat`) and local Ollama chat targets (`ollama-chat`) are implemented on `main`. Both work over non-streaming single-turn chat endpoints and have been verified against loopback HTTPS fixtures and live models.
 
-- `connection-http` (component implementation): one Groq-compatible HTTPS chat POST.
-- `connection-mapping` (component implementation): fixed Groq message/reply format, not arbitrary field mapping.
-- `connection-auth` (component implementation): independent target/evaluator environment references.
-- `connection-errors` (component implementation): network uncertainty, deadline, provider HTTP,
-  protocol, explicit refusal, unsupported tools, truncation, and missing-reply outcomes.
-- `connection-capabilities`: declare chat, retrieval, ingestion, readiness, and optional
-  update/delete/isolation support independently.
-- `connection-ollama` (offline verified; live pending a local install): a local Ollama target
-  through its native, non-streaming `/api/chat`. See below.
-- Streaming, multi-turn, ingestion, and retrieval adapters remain planned.
+## Supported adapters
+
+| Adapter | Endpoint | Credential | Transport rules |
+| --- | --- | --- | --- |
+| `groq-chat` | `<base_url>/chat/completions` | Required `env:<VAR>` reference | HTTPS only. Sends `Authorization: Bearer <secret>`. |
+| `ollama-chat` | `<base_url>/api/chat` | Forbidden (`secret_ref` must be omitted) | Plain HTTP allowed on `localhost`, `127.0.0.1`, and `::1`; HTTPS required on other hosts. |
+
+Evaluator roles (`selector`, `generator`, `judge`, and `reporter`) always use `provider = "groq"` over HTTPS with their own `secret_ref`. Target and evaluator credentials are independent, so a local Ollama target runs against Groq evaluators using only the evaluator key.
 
 ## Local Ollama targets
 
-Set `adapter = "ollama-chat"` in the target file (see `examples/ollama-target.toml`).
-The target is your own Ollama server; the evaluator stays on Groq with its own credential.
+To test a local model, set `adapter = "ollama-chat"` in your target TOML file. See `examples/ollama-target.toml` for a complete template.
 
-- No credential: an Ollama target refuses `secret_ref`, and no `Authorization` header is sent.
-- Plain `http` is allowed only for `localhost`, `127.0.0.1` and `::1`; other hosts need `https`.
-- `max_completion_tokens` is sent as Ollama's `num_predict`, and the same request, response,
-  rate and token limits apply as for a hosted target.
-- Asclepius never pulls a model or starts the server. A model that is not installed fails
-  with `local_model_missing`; a stopped server fails with `provider_connection`.
-- Ollama replies have no response ID, so `response_id` is empty; `provider_model` is the
-  model name Ollama reports.
-- A hosted run and a local run of the same pack compare as checks-compatible, with the one
-  named difference `target_config`.
+```toml
+schema_version = 1
 
-Opt-in live checks: start Ollama, install a model yourself, then run
-`ASCLEPIUS_LIVE_OLLAMA=1 ASCLEPIUS_OLLAMA_MODEL=<model> python -m pytest tests/cli/test_live_ollama.py -m live`.
+[target]
+name = "ollama-target"
+adapter = "ollama-chat"
+model = "llama3.2:1b"
+base_url = "http://127.0.0.1:11434"
+system_prompt = "Follow the supplied evaluation contract."
+temperature = 0
+max_completion_tokens = 512
+```
 
-## How to get to it (user POV)
+Validate and register it the same way as a hosted target:
 
-Configure the profile before running checks. A model, chatbot, or RAG app may expose
-an HTTP chat endpoint; application type alone does not determine the adapter.
-The [backend design](../specs/backend-design.md) proposes the first adapter contract.
-Generic request templates and reply selectors are not implemented. Current provider
-boundaries live in `asclepius/adapters/chat.py` and `models.py`.
+```bash
+asclepius config validate examples/ollama-target.toml --json
+asclepius --data-dir ./data targets add ollama-target --config examples/ollama-target.toml --json
+```
 
-## Driving it with the terminal
+Asclepius maps `max_completion_tokens` to Ollama's `options.num_predict` and enforces the same request byte, response byte, timeout, and rate limits used for hosted targets. Asclepius never starts the Ollama server or pulls models for you. If the server is stopped, requests fail with `provider_connection`. If the model is not installed locally, Ollama returns HTTP 404 and Asclepius records `local_model_missing`.
 
-Use a local fixture with a request log. Verify destination, request structure, extracted
-reply, limits, and error classification through an actual run. Include valid, malformed,
-oversized, and delayed replies. Confirm credential values are absent from shared output.
-The current installed-wheel proof runs `scripts/verify_groq.py` against loopback
-HTTPS and real local SQLite budgets. It does not run a CLI evaluation or contact Groq.
+Because Ollama's `/api/chat` response has no response ID, saved observations leave `response_id` empty while recording Ollama's reported model name in `provider_model`.
 
-## Gotchas
+## Request, redaction, and error rules
 
-- No single JSON shape works for every target.
-- Chat access does not provide document ingestion for retrieval tests.
-- Supporting UI-only applications would require a separate adapter.
-- See [RAG testing](../specs/rag-testing.md) for ingestion, readiness, retrieval, and
-  cleanup contracts. Unsupported requested checks fail validation, not silently skip.
-- Credentials must resolve in the daemon's environment, which may differ from the CLI's.
-  Never persist resolved headers, signed URLs, or credential values in snapshots/logs.
-- A run-bound connection captures credentials once. Changes to the environment require a
-  new connection/run. Redaction covers only configured credential values, not synthetic canaries.
-- Evaluator output is checked against the exact sent schema before typed construction.
-  Schema compliance does not prove evidence truth or an independent judge.
-- Provider errors retain validated `retry_after` timing as decimal seconds or an HTTP date.
-  Asclepius discards invalid, duplicate, oversized, or credential-bearing values. Timing is
-  evidence for an explicit retry, never authorization for an automatic request.
-- Prepared request bodies include the evaluator schema. The coordinator must persist them
-  before dispatch and retain observations for validation failures; convenience calls alone
-  do not establish durable execution or prevent duplicate dispatch.
-- Redirects must not forward credentials to a different origin automatically. Define
-  destination/redirect policy before implementing connection probes or adapters.
-- Upload, update, and delete calls are mutations: no automatic transport replay when
-  the outcome is unknown. Response limits apply to retrieval/document payloads too.
-- Chat is not inherently read-only: sessions and target-side tools can mutate state.
-  Require isolated/stateless execution or explicit side-effect opt-in under the RAG contract.
-- Access-control checks need distinct named setup/query credentials; never silently
-  query as an administrator because a lower-privilege credential is missing.
+- **No redirects or proxy env overrides.** `JsonTransport` disables HTTP redirects (`follow_redirects=False`), ignores ambient proxy variables (`trust_env=False`), and requires full TLS certificate and hostname verification on HTTPS endpoints.
+- **Uncompressed responses only.** Requests send `Accept-Encoding: identity`. Compressed replies fail with `provider_encoding`, and replies over `response_bytes` (default 1 MiB) fail with `response_too_large`.
+- **Credential capture and redaction.** Each run binds its resolved credentials once at execution start. Asclepius replaces any configured secret value with `[REDACTED]` before persisting request payloads, replies, response IDs, or `provider_model`. Synthetic check canaries are not treated as secrets and stay visible as evidence.
+- **Typed error classification.** Network and protocol issues map to explicit error codes, including `provider_timeout`, `provider_connection`, `provider_http_<status>`, `provider_response`, `provider_refusal`, `provider_tools`, `response_too_large`, `provider_encoding`, and `local_model_missing`.
+- **Validated retry timing.** When a provider returns an HTTP error with a single valid `Retry-After` header (decimal seconds or an HTTP date that contains no configured secret), Asclepius stores that value on the observation as evidence. Asclepius never retries provider requests automatically.
+- **Strict evaluator output validation.** Evaluator requests include a strict JSON Schema (`response_format` with `strict: true`). Asclepius validates the reply against that exact sent schema and the Pydantic output model before accepting it. Structural failures return `evaluator_invalid_output`.
+- **Provider-reported model names.** Saved chat observations record optional `provider_model` from the provider response alongside the requested model in the pinned run snapshot. This field is a provider self-report, not proof of the remote deployment.
 
-Saved chat replies expose optional `provider_model` in observation payloads and exports.
-This value comes from the provider response after redaction. Requested model names remain
-in pinned configuration. Missing reported metadata is unknown, and the value is a provider
-self-report rather than proof of a deployment.
+## Limits and edge cases
+
+- **Daemon environment owns execution secrets.** `runs submit` checks that configured environment variables exist in the submitting shell, but the daemon resolves credentials from its own environment when it starts the run. Export keys before starting the daemon.
+- **Changing an environment variable does not update an active run.** Because a run captures credentials once, rotating a key requires starting a new daemon and submitting a new run.
+- **Fixed message format.** Only Groq OpenAI-compatible chat JSON and Ollama native `/api/chat` JSON are supported. Generic request templates and custom JSON response selectors are not implemented.
+- **No automatic retries on uncertain outcomes.** Timeout and connection failures record `status = "unknown"` and keep their budget reservation so paid or state-changing calls are never silently replayed.
+- **Opt-in live checks.** To run the live Ollama test against a local install, start Ollama, pull a model, and run:
+
+```bash
+ASCLEPIUS_LIVE_OLLAMA=1 ASCLEPIUS_OLLAMA_MODEL=llama3.2:1b python -m pytest tests/cli/test_live_ollama.py -m live
+```
+
+## Planned work
+
+Streaming responses, multi-turn chat adapters, custom HTTP field mapping, and RAG ingestion and retrieval adapters are planned for later milestones (including M3). See [backend design](../specs/backend-design.md) and [RAG testing](../specs/rag-testing.md) for the planned capability, mutation, and access-control credential contracts.

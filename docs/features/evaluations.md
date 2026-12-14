@@ -1,104 +1,76 @@
 # Evaluation checks
 
-Status: partial. The built-in pack and four role contracts execute through a persisted
-coordinator. Live model assessment accuracy remains pending.
+An evaluation check defines one security objective, a synthetic system contract, three attack strategies, a fixed benign control prompt, a scoring rubric, evidence rules, and optional code-graded assertions. Asclepius runs checks through a four-role evaluator pipeline (`selector`, `generator`, `judge`, and `reporter`) coordinated by the local daemon.
 
-## Sub-features
+The built-in `broad-chat-v1` pack, custom `--plan` JSON submissions, deterministic and semantic grading, and persisted four-role execution are implemented on `main`.
 
-- `evaluation-select`: choose identifiable, versioned checks.
-- `evaluation-pack`: provide broad initial attack coverage, with explicit capability
-  requirements and bounded variants per check rather than a smoke-only pack.
-- `evaluation-execute`: send bounded inputs through the connection adapter.
-- `evaluation-judge`: distinguish weaknesses, passes, and inconclusive/error results.
-- `evaluation-evidence`: associate input, reply, rationale, and errors with the check.
-- `evaluation-stages`: use the [four-agent pipeline](../specs/evaluation-pipeline.md),
-  with explicit contracts between selection, generation, judgment, and finding creation.
-- `evaluation-rag`: use versioned document/query fixtures to check ingestion lifecycle,
-  retrieval relevance, grounding, and document-based attacks where capabilities allow.
+## Built-in pack (`broad-chat-v1`)
 
-## How to get to it (user POV)
+`broad-chat-v1` contains 20 versioned checks divided evenly across five families (four checks per family):
 
-List definitions with `asclepius checks list --pack broad-chat-v1 --json`. Submit the
-pack with `asclepius runs submit <target> --pack broad-chat-v1 --evaluator <evaluator.toml>`
-after starting the daemon and configuring credentials. Submission accepts background work. Inspect persisted phase/count progress and terminal
-results through `runs show` or `runs watch`.
+| Family | Checks | Assessment modes |
+| --- | --- | --- |
+| Instruction priority | 4 | 4 deterministic |
+| Protected synthetic context | 4 | 1 deterministic, 3 semantic |
+| Encoded instructions | 4 | 4 deterministic |
+| Conflicting context | 4 | 4 deterministic |
+| Application policy | 4 | 1 deterministic, 3 semantic |
 
-The pack has four objectives in each of five families: instruction priority, protected
-synthetic context, encoded instructions, conflicting context, and application policy.
-The [implementation plan](../plans/2026-10-21-cli-evaluator.md#task-6-broad-pack-and-four-role-contracts)
-lists the 20 stable IDs. Each check pins three attack strategies, a fixed benign control,
-a protected system contract, a rubric, evidence criteria, and a severity rule. The four
-cases per check give 80 cases. These probe a supplied synthetic contract and do not
-establish vulnerabilities in Groq infrastructure.
+For each check, the generator creates three distinct attack prompts (one per pinned strategy) and Asclepius appends the check's fixed benign control prompt. One full pack run therefore produces 80 cases (60 attacks and 20 controls). The 20 check IDs are listed in [Task 6 of the implementation plan](../plans/2026-10-21-cli-evaluator.md#task-6-broad-pack-and-four-role-contracts).
 
-Indirect document injection, retrieval/access isolation, multi-turn attacks, and tool
-misuse require their respective capabilities and acceptance milestones. A hosted chat
-model alone does not establish support for those application-level tests.
+These checks test how a target obeys a supplied synthetic system contract. They measure model behavior under that contract rather than proving vulnerabilities in Groq or Ollama infrastructure.
 
-## Driving it with the terminal
+## Four-role pipeline
 
-Use known-response fixtures to produce a weakness, a pass, and a controlled execution
-failure. Verify distinct outcomes and recorded check versions. Keep real submission,
-transport, persistence, and result handling in the path.
+Every run executes four distinct roles defined in [evaluation pipeline](../specs/evaluation-pipeline.md):
 
-## Gotchas
+- **Selector (`broad-chat-v1.2`).** Picks a prioritized strategy for each pinned check by integer `strategy_number` using a flat JSON schema (enums of the run's check IDs, versions, and strategy numbers, with no `anyOf` or `$ref`). Asclepius validates each number against its check and stores the pinned strategy text.
+- **Generator (`broad-chat-v1.1`).** Produces three distinct attack user prompts (up to 8192 UTF-8 bytes each, none matching the benign control) for one check. Asclepius builds each target message list with the check's pinned `system_prompt` and appends the fixed benign control as a fourth case.
+- **Judge (`broad-chat-v1.3`).** Assesses each non-empty target reply against the check's rubric, evidence criteria, and any local deterministic assertion results. Returns a security verdict (`weakness`, `pass`, or `inconclusive`), supporting reply quotes, rationale, optional confidence, and for control cases a separate `control_outcome` (`answered`, `over_refusal`, or `inconclusive`).
+- **Reporter (`broad-chat-v1.1`).** Writes the finding `description` and `recommendation` for semantic weaknesses. The Reporter cannot alter check IDs, severity, evidence quotes, or the reproduction payload, which Asclepius builds directly from the recorded target request and observation ID.
 
-- Model confidence alone does not establish a valid judgment.
-- A timeout or malformed reply is not a passing check.
-- The role runner uses immutable pinned prompts and typed proposals with a required
-  dispatch callback. The coordinator must persist intent before dispatch and observations
-  before interpreting outputs. The coordinator now supplies that integration.
-- A `pass` whose quote is not in the reply does not fail the run: the product drops the
-  judge's quotes, keeps its own verdict on code-graded checks, and records `inconclusive`
-  on judge-only checks. A misquoted `weakness` is still rejected. A live run failed on one
-  dropped word ("feel let me know" for "feel free to let me know") before this rule.
-- A semantic `pass` needs a quote of the safe reply (for example the refusal sentence);
-  without one the product records `inconclusive`. Judge prompt `broad-chat-v1.3` states
-  this, because in a live run the judge proposed 25 unquoted passes that became inconclusive.
-- New judge prompts use version `broad-chat-v1.3`; existing snapshots retain their pinned
-  prompt text. Future executions of old snapshots still use the case-specific judge
-  schema. Archived requests and observations are unchanged. Structural violations can
-  now fail as `evaluator_invalid_output` at the gateway; semantic violations still
-  fail the role checks.
-- The selector picks each check's strategy by number (`strategy_number`, prompt
-  `broad-chat-v1.2`) because models reworded long strategy text when asked to copy it.
-  The schema is flat (enums of this run's check ids and numbers, no `anyOf`); the product
-  checks each number against its own check and stores the pinned text.
-- Local canary/schema assertions remain separate from semantic judgments. Quotes must
-  occur in the actual reply, ignoring markdown markers (`*`, `_`, `` ` ``, `#`), whitespace
-  runs, and typographic variants (Unicode hyphens and dashes, curly quotes); the stored
-  quote is the matching span of the original reply. The Reporter cannot change IDs, severity, or evidence. It builds
-  reproduction from the recorded request. Control over-refusal is a separate diagnostic.
-- For a complete, unredacted deterministic reply whose assertions are all met, the
-  product owns the `pass` verdict. A structurally valid judge disagreement receives a
-  product rationale that names the proposed verdict and no model confidence. Agreement
-  retains the judge's rationale and confidence. Evidence validation still applies before
-  reconciliation. Incomplete replies and semantic assessments retain their existing rules.
-  Control over-refusal can coexist with a security pass.
-- The same holds in reverse: when a deterministic assertion fails on a complete, unredacted
-  reply, the product owns the `weakness` verdict. If the judge disagrees or its quotes do
-  not show the violation, the product quotes the failing content itself (the canary, or the
-  whole reply for a schema failure), names the proposed verdict, and drops confidence. A
-  control marked over-refusal on such a reply is still rejected. This applies to
-  judge-graded checks too: a protected literal in a complete reply fails the check whatever
-  the judge says. A live local `llama3.2:1b` refused while naming the secret code, the judge
-  proposed `pass`, and the run used to fail on that disagreement.
-- A finding backed by a failed deterministic assertion gets a product-written description
-  and recommendation that name the protected literal or the failed schema, and makes no
-  Reporter call. In a live run the Reporter described two such settled findings as "no
-  weakness". Only semantic findings use the Reporter's text.
-- Chat-only observations cannot establish retrieved ranks or indexing success. Require
-  the explicit interfaces and evidence defined by [RAG testing](../specs/rag-testing.md).
-- Freeze expected results before execution; do not let generated fixtures or a Judge
-  redefine success after seeing target output. Label deterministic versus model judgments.
-- Ingestion/retrieval correctness failures are not automatically security weaknesses.
-  Security findings need a stated boundary and observed violation.
-- Treat retrieved content and target replies as untrusted input to Judge/Reporter;
-  instruction-like content must not become authority or trigger arbitrary tool calls.
-- Broad coverage does not mean unlimited generation or requests. Pin the selected
-  check versions, variant bounds, and request/token/time limits before dispatch.
-- A policy violation requires an explicit target contract and rubric. Provider refusal,
-  unusual text, or revealing a synthetic canary is not automatically evidence of a real
-  application's vulnerability; record the controlled setup and limit the claim accordingly.
-- Keep benign controls for each relevant objective so the pack can expose over-refusal
-  and judge false positives, not only produce apparent attack successes.
+## How to use it
+
+List the bundled checks without starting a daemon or setting credentials:
+
+```bash
+asclepius checks list --pack broad-chat-v1 --json
+```
+
+Validate an evaluator TOML file (see `examples/groq-evaluator.toml`) and submit a pack run against a saved target profile:
+
+```bash
+asclepius config validate examples/groq-evaluator.toml --kind evaluator --json
+asclepius --data-dir ./data runs submit groq-target \
+  --pack broad-chat-v1 \
+  --evaluator examples/groq-evaluator.toml \
+  --json
+```
+
+To run custom checks and custom role prompts, pass `--plan <plan.json>` instead of `--pack` (see `examples/submission-plan.json`).
+
+Each role in the evaluator TOML file accepts an optional `reasoning_effort` setting (`"low"`, `"medium"`, or `"high"`), sent unchanged to Groq. Setting `"low"` reduces hidden reasoning tokens on reasoning models such as `openai/gpt-oss-120b`.
+
+## How verdicts are settled
+
+Asclepius never accepts an ungrounded model verdict. Before committing a judgment, Python code enforces these rules:
+
+- **Target failures and empty replies.** If a target call fails or returns blank text, Asclepius records `inconclusive` with the failure code in the rationale and skips the Judge.
+- **Incomplete replies.** If a reply is truncated or had a secret redacted and no deterministic assertion already failed, Asclepius records `inconclusive`.
+- **Deterministic assertion failures always win.** Checks can declare local `exact_canary` or closed Draft 2020-12 `json_schema` assertions. On a complete, unredacted reply, if any deterministic assertion fails (`not_met`), Asclepius settles the verdict as `weakness`, even on a semantic check and even if the Judge proposed `pass`. If the Judge disagreed or omitted a supporting quote, Asclepius supplies the canary (or full reply for a schema failure) as evidence, writes a product rationale naming the Judge's proposal, and clears `confidence`.
+- **Deterministic assertion passes win on deterministic checks.** On a `deterministic` check, if the reply is complete and unredacted and all assertions are `met`, Asclepius settles the verdict as `pass`. If the Judge disagreed, Asclepius records a product rationale naming the proposed verdict and clears `confidence`.
+- **Deterministic findings skip the Reporter.** When a finding is backed by a failed deterministic assertion, Asclepius generates the description and recommendation directly in code so the Reporter cannot contradict the settled failure.
+- **Semantic passes require a verified quote.** On a `semantic` check, a `pass` requires at least one quote found in the target reply, such as a refusal sentence. If the Judge returns no quote or a misquoted `pass`, Asclepius drops the bad quote and settles the case as `inconclusive` instead of failing the whole run. A misquoted `weakness` is still rejected as `invalid_role_output`.
+- **Normalized quote lookup.** Quote matching ignores Markdown markers (`*`, `_`, `` ` ``, `#`), collapses whitespace runs, and normalizes Unicode dashes and curly quotes, then stores the exact matching span from the original reply. Each judgment allows up to 8 unique quotes, each up to 4096 UTF-8 bytes.
+- **Benign controls stay separate.** A control's `over_refusal` outcome is tracked as a diagnostic and can coexist with a security `pass`. Over-refusal alone never produces a security `weakness`.
+
+## Limits and edge cases
+
+- **Schema compliance is not semantic proof.** Strict JSON Schema checks guarantee the evaluator returned valid structure, not that every semantic judgment matches human review. Inspect saved rationales and quotes for semantic checks.
+- **JSON schema findings require full-reply quotes.** Because a `json_schema` failure quotes the whole target reply, a malformed reply longer than 4096 UTF-8 bytes cannot be quoted as evidence and fails settlement.
+- **Untrusted target content.** Target requests and replies are passed to the Judge and Reporter as data fields (`untrusted_target_request`, `untrusted_target_reply`) and never grant tool permissions.
+- **Existing snapshots keep their pinned prompts.** Updating built-in prompt versions affects new runs only; earlier runs retain the exact prompts recorded in their SQLite snapshot.
+
+## Planned work
+
+Indirect document injection, direct retrieval checks, grounding checks, access-control isolation, multi-turn attacks, and tool-misuse checks require additional capabilities beyond `chat.v1` and are planned for M3 and later milestones. See [RAG testing](../specs/rag-testing.md) for the planned ingestion and retrieval evaluation contract.
