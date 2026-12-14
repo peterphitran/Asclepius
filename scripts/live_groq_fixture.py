@@ -655,7 +655,7 @@ def run_workflow(
         completed = []
         for _ in range(2):
             submitted = command(
-                "run", alias, "--pack", "broad-chat-v1", "--evaluator", evaluator_path
+                "runs", "submit", alias, "--pack", "broad-chat-v1", "--evaluator", evaluator_path
             )
             identity = submitted["id"]
             require(identity not in report["run_ids"], "run_id_reused")

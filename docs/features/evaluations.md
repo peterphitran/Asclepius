@@ -19,7 +19,7 @@ coordinator. Live model assessment accuracy remains pending.
 ## How to get to it (user POV)
 
 List definitions with `asclepius checks list --pack broad-chat-v1 --json`. Submit the
-pack with `asclepius run <target> --pack broad-chat-v1 --evaluator <evaluator.toml>`
+pack with `asclepius runs submit <target> --pack broad-chat-v1 --evaluator <evaluator.toml>`
 after starting the daemon and configuring credentials. Submission accepts background work. Inspect persisted phase/count progress and terminal
 results through `runs show` or `runs watch`.
 

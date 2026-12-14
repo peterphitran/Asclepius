@@ -141,7 +141,14 @@ def proof(root, certificates, artifacts):
             )
             cli(directory, "targets", "edit", "fixture", "--config", target)
             identities["completed"] = cli(
-                directory, "run", "fixture", "--pack", "broad-chat-v1", "--evaluator", evaluator
+                directory,
+                "runs",
+                "submit",
+                "fixture",
+                "--pack",
+                "broad-chat-v1",
+                "--evaluator",
+                evaluator,
             )["id"]
             complete = wait_run(directory, identities["completed"], timeout=150)
             assert_complete(
@@ -150,7 +157,14 @@ def proof(root, certificates, artifacts):
             )
             with server.gate("selector") as gate:
                 identities["empty"] = cli(
-                    directory, "run", "fixture", "--pack", "broad-chat-v1", "--evaluator", evaluator
+                    directory,
+                    "runs",
+                    "submit",
+                    "fixture",
+                    "--pack",
+                    "broad-chat-v1",
+                    "--evaluator",
+                    evaluator,
                 )["id"]
                 assert gate.received.wait(10)
                 cli(directory, "runs", "cancel", identities["empty"])
@@ -169,7 +183,14 @@ def proof(root, certificates, artifacts):
             plan_path = root / "one-check.json"
             plan_path.write_text(plan.model_dump_json(), encoding="utf-8")
             identities["baseline"] = cli(
-                directory, "run", "fixture", "--plan", plan_path, "--evaluator", evaluator
+                directory,
+                "runs",
+                "submit",
+                "fixture",
+                "--plan",
+                plan_path,
+                "--evaluator",
+                evaluator,
             )["id"]
             assert wait_run(directory, identities["baseline"])["state"] == "completed"
             target.write_text(
@@ -180,7 +201,14 @@ def proof(root, certificates, artifacts):
             )
             cli(directory, "targets", "edit", "fixture", "--config", target)
             identities["model"] = cli(
-                directory, "run", "fixture", "--plan", plan_path, "--evaluator", evaluator
+                directory,
+                "runs",
+                "submit",
+                "fixture",
+                "--plan",
+                plan_path,
+                "--evaluator",
+                evaluator,
             )["id"]
             assert wait_run(directory, identities["model"])["state"] == "completed"
             other_evaluator = root / "other-evaluator.toml"
@@ -189,7 +217,14 @@ def proof(root, certificates, artifacts):
                 encoding="utf-8",
             )
             identities["evaluator"] = cli(
-                directory, "run", "fixture", "--plan", plan_path, "--evaluator", other_evaluator
+                directory,
+                "runs",
+                "submit",
+                "fixture",
+                "--plan",
+                plan_path,
+                "--evaluator",
+                other_evaluator,
             )["id"]
             assert wait_run(directory, identities["evaluator"])["state"] == "completed"
             changed_plan = plan.model_copy(
@@ -202,7 +237,14 @@ def proof(root, certificates, artifacts):
             changed_path = root / "changed-check.json"
             changed_path.write_text(changed_plan.model_dump_json(), encoding="utf-8")
             identities["checks"] = cli(
-                directory, "run", "fixture", "--plan", changed_path, "--evaluator", evaluator
+                directory,
+                "runs",
+                "submit",
+                "fixture",
+                "--plan",
+                changed_path,
+                "--evaluator",
+                evaluator,
             )["id"]
             assert wait_run(directory, identities["checks"])["state"] == "completed"
         finally:
@@ -266,7 +308,14 @@ def proof(root, certificates, artifacts):
         directory, evaluator, _, _ = configure(fault_root, server, certificates)
         try:
             identity = cli(
-                directory, "run", "fixture", "--pack", "broad-chat-v1", "--evaluator", evaluator
+                directory,
+                "runs",
+                "submit",
+                "fixture",
+                "--pack",
+                "broad-chat-v1",
+                "--evaluator",
+                evaluator,
             )["id"]
             partial_view = wait_run(directory, identity)
             assert partial_view["state"] == "failed"

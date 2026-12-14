@@ -103,7 +103,7 @@ def test_evaluator_source_edit_after_preflight_cannot_change_trial_route(tmp_pat
         monkeypatch.setattr(live_groq_fixture, "preflight", edit_after_preflight)
 
         def intercept_submission(*args, **kwargs):
-            if "run" in args:
+            if "submit" in args:
                 submitted.append(Path(args[args.index("--evaluator") + 1]))
                 return subprocess.CompletedProcess(args, 1, '{"ok":false}', "")
             return isolated_python(*args, **kwargs)
@@ -629,8 +629,8 @@ def test_failed_report_export_never_publishes_raw_evidence(tmp_path, monkeypatch
         elif command[:2] == ("daemon", "stop"):
             stopped.append(True)
             data = {"owned": False}
-        elif command[0] == "run":
-            data = {"id": f"trial-{len([c for c in calls if c[0] == 'run'])}"}
+        elif command[:2] == ("runs", "submit"):
+            data = {"id": f"trial-{len([c for c in calls if c[:2] == ('runs', 'submit')])}"}
         elif command[:2] == ("runs", "show"):
             data = dict(view, snapshot=dict(view["snapshot"], id=command[2]))
         elif command[0] == "compare":

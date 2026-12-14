@@ -116,7 +116,7 @@ asclepius targets add groq-target --config <config.toml>
 asclepius targets list|show|edit|remove ...
 asclepius daemon start|status|stop
 asclepius checks list --pack broad-chat-v1
-asclepius run groq-target --pack broad-chat-v1 --evaluator <evaluator.toml>
+asclepius runs submit groq-target --pack broad-chat-v1 --evaluator <evaluator.toml>
 asclepius runs list|show|watch|cancel|retry <run-id>
 asclepius findings list --run <run-id>
 asclepius findings show <finding-id>
@@ -569,7 +569,7 @@ repository, shared budgets, and verified transport, then constructs snapshot-bou
 and adapter internally. This accepted refinement removes circular callback construction
 from the plan's original preconstructed-agent constructor. AgentRunner's four existing
 method signatures remain unchanged. Public submission stays
-`run <profile> --pack broad-chat-v1 --evaluator <path>`.
+`runs submit <profile> --pack broad-chat-v1 --evaluator <path>`.
 
 Repository stage attempts gain owner-fenced pending/failed/completed transitions. An
 invocation commits its typed output and attempt completion atomically. Historical direct

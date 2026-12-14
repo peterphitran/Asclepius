@@ -34,7 +34,14 @@ def proof(root, certificates):
             def submit(item):
                 alias, config = item
                 return cli(
-                    directory, "run", alias, "--pack", "broad-chat-v1", "--evaluator", config
+                    directory,
+                    "runs",
+                    "submit",
+                    alias,
+                    "--pack",
+                    "broad-chat-v1",
+                    "--evaluator",
+                    config,
                 )["id"]
 
             with ThreadPoolExecutor(max_workers=2) as clients:
@@ -83,7 +90,14 @@ def proof(root, certificates):
             directory, evaluator, _, _ = configure(fault_root, server, certificates)
             try:
                 accepted = cli(
-                    directory, "run", "fixture", "--pack", "broad-chat-v1", "--evaluator", evaluator
+                    directory,
+                    "runs",
+                    "submit",
+                    "fixture",
+                    "--pack",
+                    "broad-chat-v1",
+                    "--evaluator",
+                    evaluator,
                 )
                 view = wait_run(directory, accepted["id"])
                 assert view["state"] == "failed" and view["reason"] == reason

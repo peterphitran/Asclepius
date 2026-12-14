@@ -225,8 +225,8 @@ versioned JSON file. The [custom example](../examples/submission-plan.json) is s
 input for this interface, not a verified attack pack or proof of model evaluation.
 
 ```text
-asclepius --data-dir <local-directory> run groq-target --pack broad-chat-v1 --evaluator examples/groq-evaluator.toml --json
-asclepius --data-dir <local-directory> run groq-target --plan examples/submission-plan.json --evaluator examples/groq-evaluator.toml --json
+asclepius --data-dir <local-directory> runs submit groq-target --pack broad-chat-v1 --evaluator examples/groq-evaluator.toml --json
+asclepius --data-dir <local-directory> runs submit groq-target --plan examples/submission-plan.json --evaluator examples/groq-evaluator.toml --json
 asclepius --data-dir <local-directory> runs cancel <run-id> --json
 asclepius --data-dir <local-directory> runs retry <run-id> --json
 ```

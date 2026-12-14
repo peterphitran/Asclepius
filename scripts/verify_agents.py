@@ -44,7 +44,14 @@ async def verify(root: Path):
     repo = Repository(directory)
     await repo.set_ready("installed-proof")
     accepted = cli(
-        directory, "run", "proof", "--pack", "broad-chat-v1", "--evaluator", str(evaluator)
+        directory,
+        "runs",
+        "submit",
+        "proof",
+        "--pack",
+        "broad-chat-v1",
+        "--evaluator",
+        str(evaluator),
     )
     view = await repo.read_run(accepted["id"])
     assert view.state == "queued"

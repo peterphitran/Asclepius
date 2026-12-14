@@ -55,7 +55,7 @@ See [development](development.md) for implemented syntax and limitations.
 ```text
 asclepius targets add my-rag-app ...connection details...
 asclepius daemon start
-asclepius run my-rag-app
+asclepius runs submit my-rag-app
 asclepius runs list
 asclepius runs watch <run-id>
 asclepius report <run-id> --html

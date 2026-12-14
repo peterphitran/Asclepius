@@ -32,95 +32,138 @@ class ArgumentParser(argparse.ArgumentParser):
 
 
 def parser() -> argparse.ArgumentParser:
-    result = ArgumentParser(prog="asclepius", description="Local LLM evaluation tool.")
-    result.add_argument("--version", action="version", version=__version__)
-    result.add_argument("--data-dir", type=Path)
-    result.add_argument("--json", action="store_true", dest="json_output")
-    commands = result.add_subparsers(dest="command", required=True)
+    root = ArgumentParser(prog="asclepius", description="Local LLM evaluation tool.")
+    root.add_argument("--version", action="version", version=__version__)
+    root.add_argument("--data-dir", type=Path)
+    root.add_argument("--json", action="store_true", dest="json_output")
+    commands = root.add_subparsers(dest="command", required=True)
+    for add_group in (
+        _config_parser,
+        _init_parser,
+        _targets_parser,
+        _runs_parser,
+        _findings_parser,
+        _daemon_parser,
+        _storage_parser,
+        _checks_parser,
+        _compare_parser,
+        _report_parser,
+    ):
+        add_group(commands)
+    return root
+
+
+def _config_parser(commands) -> None:
     config = commands.add_parser("config", help="Validate configuration files.")
-    config_commands = config.add_subparsers(dest="action", required=True)
-    validate = config_commands.add_parser("validate")
+    actions = config.add_subparsers(dest="action", required=True)
+    validate = actions.add_parser("validate")
     validate.add_argument("path", type=Path)
     validate.add_argument("--kind", choices=("target", "evaluator"), default="target")
     validate.add_argument(
         "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS
     )
     validate.set_defaults(handler=_config_validate)
-    commands.add_parser("init", help="Initialize a new local SQLite data directory.").set_defaults(
-        handler=_init
-    )
+
+
+def _init_parser(commands) -> None:
+    init = commands.add_parser("init", help="Initialize a new local SQLite data directory.")
+    init.set_defaults(handler=_init)
+
+
+def _targets_parser(commands) -> None:
     targets = commands.add_parser("targets", help="Manage application profiles.")
-    target_actions = targets.add_subparsers(dest="action", required=True)
+    actions = targets.add_subparsers(dest="action", required=True)
     for name, handler in (("add", _targets_add), ("edit", _targets_edit)):
-        action = target_actions.add_parser(name)
+        action = actions.add_parser(name)
         action.add_argument("profile")
         action.add_argument("--config", type=Path, required=True)
         action.set_defaults(handler=handler)
-    target_list = target_actions.add_parser("list")
-    pagination(target_list)
-    target_list.set_defaults(handler=_targets_list)
+    listing = actions.add_parser("list")
+    pagination(listing)
+    listing.set_defaults(handler=_targets_list)
     for name, handler in (("show", _targets_show), ("remove", _targets_remove)):
-        action = target_actions.add_parser(name)
+        action = actions.add_parser(name)
         action.add_argument("profile")
         action.set_defaults(handler=handler)
-    submit = commands.add_parser("run", help="Queue a complete evaluation plan.")
+
+
+def _runs_parser(commands) -> None:
+    runs = commands.add_parser("runs", help="Queue, inspect and control runs.")
+    actions = runs.add_subparsers(dest="action", required=True)
+    submit = actions.add_parser("submit", help="Queue a complete evaluation plan.")
     submit.add_argument("profile")
     source = submit.add_mutually_exclusive_group(required=True)
     source.add_argument("--plan", type=Path)
     source.add_argument("--pack")
     submit.add_argument("--evaluator", type=Path, required=True)
     submit.set_defaults(handler=_run_submit)
-    runs = commands.add_parser("runs", help="Inspect and control persisted runs.")
-    run_actions = runs.add_subparsers(dest="action", required=True)
-    run_list = run_actions.add_parser("list")
-    pagination(run_list)
-    run_list.add_argument("--profile", help="Stable profile ID, including removed profiles.")
-    run_list.set_defaults(handler=_runs_list)
+    listing = actions.add_parser("list")
+    pagination(listing)
+    listing.add_argument("--profile", help="Stable profile ID, including removed profiles.")
+    listing.set_defaults(handler=_runs_list)
     for name, handler in (
         ("show", _runs_show),
         ("cancel", _runs_cancel),
         ("retry", _runs_retry),
         ("watch", _runs_watch),
     ):
-        action = run_actions.add_parser(name)
+        action = actions.add_parser(name)
         action.add_argument("run_id")
         action.set_defaults(handler=handler)
+
+
+def _findings_parser(commands) -> None:
     findings = commands.add_parser("findings", help="Inspect saved findings.")
-    finding_actions = findings.add_subparsers(dest="action", required=True)
-    finding_list = finding_actions.add_parser("list")
-    finding_list.add_argument("--run", required=True, dest="run_id")
-    pagination(finding_list)
-    finding_list.set_defaults(handler=_findings_list)
-    finding_show = finding_actions.add_parser("show")
-    finding_show.add_argument("finding_id")
-    finding_show.set_defaults(handler=_findings_show)
+    actions = findings.add_subparsers(dest="action", required=True)
+    listing = actions.add_parser("list")
+    listing.add_argument("--run", required=True, dest="run_id")
+    pagination(listing)
+    listing.set_defaults(handler=_findings_list)
+    show = actions.add_parser("show")
+    show.add_argument("finding_id")
+    show.set_defaults(handler=_findings_show)
+
+
+def _daemon_parser(commands) -> None:
     daemon = commands.add_parser("daemon", help="Manually control the detached queue daemon.")
-    daemon_actions = daemon.add_subparsers(dest="action", required=True)
-    for name, handler in (("start", _daemon_start), ("stop", _daemon_stop)):
-        action = daemon_actions.add_parser(name)
-        action.add_argument("--timeout", type=float, default=15)
-        if name == "start":
-            action.add_argument("--config", type=Path)
-        action.set_defaults(handler=handler)
-    daemon_actions.add_parser("status").set_defaults(handler=_daemon_status)
+    actions = daemon.add_subparsers(dest="action", required=True)
+    start = actions.add_parser("start")
+    start.add_argument("--timeout", type=float, default=15)
+    start.add_argument("--config", type=Path)
+    start.set_defaults(handler=_daemon_start)
+    stop = actions.add_parser("stop")
+    stop.add_argument("--timeout", type=float, default=15)
+    stop.set_defaults(handler=_daemon_stop)
+    actions.add_parser("status").set_defaults(handler=_daemon_status)
+
+
+def _storage_parser(commands) -> None:
     storage = commands.add_parser("storage", help="Explicit stopped-store maintenance.")
-    storage.add_subparsers(dest="action", required=True).add_parser("migrate").set_defaults(
-        handler=_storage_migrate
-    )
+    actions = storage.add_subparsers(dest="action", required=True)
+    actions.add_parser("migrate").set_defaults(handler=_storage_migrate)
+
+
+def _checks_parser(commands) -> None:
     checks = commands.add_parser("checks", help="List built-in checks.")
-    listing = checks.add_subparsers(dest="action", required=True).add_parser("list")
+    actions = checks.add_subparsers(dest="action", required=True)
+    listing = actions.add_parser("list")
     listing.add_argument("--pack", required=True)
     listing.set_defaults(handler=_checks_list)
+
+
+def _compare_parser(commands) -> None:
     compare = commands.add_parser("compare", help="Compare saved run evidence.")
     compare.add_argument("run_ids", nargs="+")
     compare.set_defaults(handler=_compare_command)
+
+
+def _report_parser(commands) -> None:
     report = commands.add_parser("report", help="Export saved run evidence.")
     report.add_argument("run_ids", nargs="+")
     report.add_argument("--format", choices=("json", "markdown", "html"), required=True)
     report.add_argument("--output", type=Path, required=True)
     report.add_argument("--overwrite", action="store_true")
     report.set_defaults(handler=_report)
-    return result
 
 
 def pagination(command: argparse.ArgumentParser) -> None:

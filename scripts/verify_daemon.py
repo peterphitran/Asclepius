@@ -70,7 +70,7 @@ def main() -> None:
             rejected = subprocess.run(
                 [
                     *[sys.executable, "-m", "asclepius", "--data-dir", directory, "--json"],
-                    *["run", target["name"], "--plan", str(broken)],
+                    *["runs", "submit", target["name"], "--plan", str(broken)],
                     *["--evaluator", str(evaluator_path)],
                 ],
                 capture_output=True,

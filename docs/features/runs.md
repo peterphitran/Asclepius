@@ -19,7 +19,7 @@ manual crash recovery, and linked retry on WSL and native Windows.
 
 Submit against a saved profile, keep the returned run ID, and inspect it from another
 process. The [backend design](../specs/backend-design.md) defines states and retry identity;
-use `run <profile> --plan <plan.json> --evaluator <evaluator.toml>` and
+use `runs submit <profile> --plan <plan.json> --evaluator <evaluator.toml>` and
 `runs list|show|watch|cancel|retry`. See [command details](../development.md#submit-a-complete-plan).
 
 ## Driving it with the terminal

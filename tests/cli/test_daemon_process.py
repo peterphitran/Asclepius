@@ -87,7 +87,14 @@ def test_stop_timeout_reports_draining_without_killing_active_owner(tmp_path):
         server.release.clear()
         try:
             accepted = cli(
-                directory, "run", "fixture", "--pack", "broad-chat-v1", "--evaluator", evaluator
+                directory,
+                "runs",
+                "submit",
+                "fixture",
+                "--pack",
+                "broad-chat-v1",
+                "--evaluator",
+                evaluator,
             )
             assert server.received.wait(15)
             with pytest.raises(AppError) as error:

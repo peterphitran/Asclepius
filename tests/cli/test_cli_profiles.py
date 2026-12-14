@@ -87,7 +87,7 @@ def test_cli_submission_stopped_then_controlled_ready_then_cancel_and_retry(tmp_
     config, evaluator, plan = target_file(tmp_path), evaluator_file(tmp_path), plan_file(tmp_path)
     assert cli(directory, "targets", "add", "target", "--config", str(config)).returncode == 0
     env = {**os.environ, "CLI_TEST_KEY": "SYNTHETIC-KEY-NOT-PERSISTED"}
-    args = ("run", "target", "--plan", str(plan), "--evaluator", str(evaluator))
+    args = ("runs", "submit", "target", "--plan", str(plan), "--evaluator", str(evaluator))
     stopped = cli(directory, *args, env=env)
     assert stopped.returncode == 4
     assert json.loads(stopped.stdout)["error"]["code"] == "daemon_unavailable"
@@ -130,7 +130,8 @@ def test_cli_plan_validation_and_missing_resources_are_structured(tmp_path):
     bad.write_text('{"secret": "MUST-NOT-ECHO"}', encoding="utf-8")
     result = cli(
         directory,
-        "run",
+        "runs",
+        "submit",
         "unknown",
         "--plan",
         str(bad),
@@ -142,7 +143,8 @@ def test_cli_plan_validation_and_missing_resources_are_structured(tmp_path):
     assert result.stderr == ""
     pack = cli(
         directory,
-        "run",
+        "runs",
+        "submit",
         "unknown",
         "--pack",
         "unknown-pack",
@@ -229,7 +231,8 @@ def test_deeply_nested_plan_returns_structured_error_without_traceback(tmp_path)
     nested.write_text("[" * 10000 + "0" + "]" * 10000, encoding="utf-8")
     result = cli(
         tmp_path / "data",
-        "run",
+        "runs",
+        "submit",
         "any",
         "--plan",
         str(nested),

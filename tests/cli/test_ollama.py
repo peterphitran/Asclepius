@@ -205,7 +205,14 @@ def test_full_pack_local_target_matches_hosted_run_history_and_exports(tmp_path)
             views = {}
             for alias in ("fixture", "local"):
                 accepted = cli(
-                    directory, "run", alias, "--pack", "broad-chat-v1", "--evaluator", evaluator
+                    directory,
+                    "runs",
+                    "submit",
+                    alias,
+                    "--pack",
+                    "broad-chat-v1",
+                    "--evaluator",
+                    evaluator,
                 )
                 views[alias] = wait_run(directory, accepted["id"])
             assert hosted.failures == []

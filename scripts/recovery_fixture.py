@@ -115,7 +115,14 @@ class Fixture:
 
     def submit(self):
         return cli(
-            self.directory, "run", "fixture", "--plan", self.plan, "--evaluator", self.evaluator
+            self.directory,
+            "runs",
+            "submit",
+            "fixture",
+            "--plan",
+            self.plan,
+            "--evaluator",
+            self.evaluator,
         )["id"]
 
     def show(self, run):
@@ -357,7 +364,8 @@ def drain_scenario(root, certificates):
                 racing = executor.submit(
                     cli_result,
                     fixture.directory,
-                    "run",
+                    "runs",
+                    "submit",
                     "fixture",
                     "--plan",
                     fixture.plan,
@@ -383,7 +391,8 @@ def drain_scenario(root, certificates):
                 raced_id = None
             rejected = cli_result(
                 fixture.directory,
-                "run",
+                "runs",
+                "submit",
                 "fixture",
                 "--plan",
                 fixture.plan,

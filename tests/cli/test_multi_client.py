@@ -29,7 +29,14 @@ def test_two_cli_clients_share_daemon_global_and_account_bounds(tmp_path):
             def submit(item):
                 alias, config = item
                 return cli(
-                    directory, "run", alias, "--pack", "broad-chat-v1", "--evaluator", config
+                    directory,
+                    "runs",
+                    "submit",
+                    alias,
+                    "--pack",
+                    "broad-chat-v1",
+                    "--evaluator",
+                    config,
                 )["id"]
 
             with ThreadPoolExecutor(max_workers=2) as clients:

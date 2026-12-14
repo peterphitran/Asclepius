@@ -102,7 +102,14 @@ def test_full_pack_real_cli_daemon_https_and_sqlite(tmp_path):
         directory, evaluator, _, _ = configure(tmp_path, server, certificates)
         try:
             accepted = cli(
-                directory, "run", "fixture", "--pack", "broad-chat-v1", "--evaluator", evaluator
+                directory,
+                "runs",
+                "submit",
+                "fixture",
+                "--pack",
+                "broad-chat-v1",
+                "--evaluator",
+                evaluator,
             )
             view = wait_run(directory, accepted["id"])
             assert server.failures == []
@@ -135,7 +142,14 @@ def test_real_provider_failure_retains_evidence_and_stops_dispatch(
         directory, evaluator, _, _ = configure(tmp_path, server, certificates)
         try:
             accepted = cli(
-                directory, "run", "fixture", "--pack", "broad-chat-v1", "--evaluator", evaluator
+                directory,
+                "runs",
+                "submit",
+                "fixture",
+                "--pack",
+                "broad-chat-v1",
+                "--evaluator",
+                evaluator,
             )
             view = wait_run(directory, accepted["id"])
             assert server.failures == []
@@ -172,7 +186,14 @@ def test_failed_target_calls_are_recorded_and_the_run_continues(tmp_path):
         directory, evaluator, _, _ = configure(tmp_path, server, certificates)
         try:
             accepted = cli(
-                directory, "run", "fixture", "--pack", "broad-chat-v1", "--evaluator", evaluator
+                directory,
+                "runs",
+                "submit",
+                "fixture",
+                "--pack",
+                "broad-chat-v1",
+                "--evaluator",
+                evaluator,
             )
             view = wait_run(directory, accepted["id"])
         finally:
@@ -208,7 +229,8 @@ def test_missing_daemon_credential_preflight_ignores_client_credential(tmp_path)
             environment = dict(os.environ, PIPELINE_KEY=KEY)
             accepted = cli(
                 directory,
-                "run",
+                "runs",
+                "submit",
                 "fixture",
                 "--pack",
                 "broad-chat-v1",
@@ -238,7 +260,9 @@ def test_snapshot_survives_profile_and_local_plan_edits(tmp_path):
         try:
             plan = tmp_path / "plan.json"
             plan.write_text(load_pack_plan("broad-chat-v1").model_dump_json(), encoding="utf-8")
-            accepted = cli(directory, "run", "fixture", "--plan", plan, "--evaluator", evaluator)
+            accepted = cli(
+                directory, "runs", "submit", "fixture", "--plan", plan, "--evaluator", evaluator
+            )
             assert server.received.wait(15)
             saved = cli(directory, "runs", "show", accepted["id"])["snapshot"]
             assert saved["checks"][0]["objective"]
