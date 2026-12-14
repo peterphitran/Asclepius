@@ -1,284 +1,260 @@
 # Backend design
 
-Status: implementation design for the local CLI. M1 (hosted Groq) and M2 (local Ollama)
-runtime execution, SQLite persistence, comparisons, and report exports are implemented on
-`main`, and the legacy web API has been retired. M3 RAG extensions remain future scope.
-See [current status](../status.md). Product choices come from [product scope](../product.md).
+Asclepius is a local Python CLI and detached queue daemon for evaluating LLM targets. Hosted Groq chat evaluation (M1) and local Ollama chat targets (M2) are implemented on `main`, and the legacy web runtime is retired. Document ingestion and direct retrieval extensions (M3) remain planned work in [RAG testing](rag-testing.md). See [current status](../status.md) for verification records and [product scope](../product.md) for product boundaries.
 
-## Runtime boundary
+## Runtime boundary and system architecture
 
-Keep Python as the implementation language. The CLI and a manually started daemon use
-the same core services and SQLite repository. CLI commands submit work directly to the
-repository. The daemon polls persisted queued runs. No HTTP API or Redis broker sits
-between them.
+The CLI and a manually started daemon share one set of Python services and one local SQLite database (`asclepius.sqlite3`). CLI commands write queued runs directly to SQLite, and the daemon polls SQLite for queued work. No HTTP API server or external message broker sits between them.
 
-One daemon owns execution for one canonical data directory. Several CLI processes can
-inspect history or submit work. Workers provide bounded execution capacity inside that
-daemon. They execute the [four-agent pipeline](evaluation-pipeline.md).
+One daemon owns execution for one local data directory. Several CLI processes can inspect history, submit runs, compare runs, or export reports at the same time. Inside the daemon, bounded asyncio tasks run the [four-agent evaluation pipeline](evaluation-pipeline.md).
+
+```text
++-------------------------------------------------------------------------+
+| CLI (`asclepius/cli.py`)                                                |
+|  config | init | targets | runs | findings | daemon | checks |          |
+|  storage | compare | report                                             |
++-------------------------------------------------------------------------+
+          |                                                |
+          v                                                v
++----------------------------------------+   +----------------------------+
+| Services (`services.py`)               |   | Results & Exporters        |
+|  Validate plans, credentials, and      |   |  `results.py`, `exports.py`|
+|  capabilities; enqueue snapshots and   |   |  `export_files.py`         |
+|  linked retries                        |   |  (offline, no model calls) |
++----------------------------------------+   +----------------------------+
+          |                                                ^
+          v                                                |
++-------------------------------------------------------------------------+
+| Local SQLite Store (`storage.py`, `maintenance.py`, `paths.py`)         |
+|  `asclepius.sqlite3` (WAL mode, schema v4, 12 tables)                   |
+|  OS locks: `instance.lock`, `maintenance.lock`, `ready-<id>.lock`       |
++-------------------------------------------------------------------------+
+                                   ^
+                                   | poll, claim, commit stages
+                                   v
++-------------------------------------------------------------------------+
+| Detached Daemon (`process.py`, `daemon.py`)                             |
+|  Single owner per data dir | 2s elapsed heartbeat | graceful drain      |
+|                                                                         |
+|  +-------------------------------------------------------------------+  |
+|  | Coordinator (`coordinator.py`) & Budget Manager (`limits.py`)     |  |
+|  |  Stage ordering, checkpoints, shared gates, RPM/TPM windows       |  |
+|  +-------------------------------------------------------------------+  |
+|                                   |                                     |
+|                                   v                                     |
+|  +-------------------------------------------------------------------+  |
+|  | Four-Role Pipeline (`agents.py`, `checks.py`)                     |  |
+|  |  Selector -> Generator -> [Target] -> Judge -> Reporter           |  |
+|  +-------------------------------------------------------------------+  |
++-------------------------------------------------------------------------+
+                    |                                   |
+                    v                                   v
++-------------------------------------+   +-------------------------------+
+| Target Adapters                     |   | Model Gateway (`models.py`)   |
+|  `adapters/chat.py` (`groq-chat`)   |   |  Strict JSON Schema calls     |
+|  `adapters/ollama.py` (`ollama-chat`)|   |  for the 4 evaluator roles    |
++-------------------------------------+   +-------------------------------+
+                    \                                   /
+                     v                                 v
+               +---------------------------------------------+
+               | JSON Transport (`transport.py`)             |
+               |  HTTPS (loopback HTTP for Ollama only),     |
+               |  no redirects, streaming byte caps, no retry|
+               +---------------------------------------------+
+```
 
 ## Component ownership
 
-| Component | Owns |
-| --- | --- |
-| CLI | Arguments, configuration selection, user output, and calls to application services. |
-| Application services | Profile management, run submission, cancellation, retry creation, history, and export requests. |
-| Domain | Typed profiles, check plans, run states, observations, judgments, findings, and legal transitions. |
-| Daemon | Instance ownership, readiness, polling, shutdown, and worker scheduling. |
-| Coordinator | Agent ordering, execution limits, cancellation checkpoints, and persisted stage transitions. |
-| Agent roles | Selector, Generator, Judge, and Reporter contracts. |
-| Target adapters | Requests to evaluated applications and normalized observations. |
-| Model gateway | Provider calls used by agents, response parsing, and provider errors. |
-| SQLite repository | Transactions, durable queue records, constraints, and read queries. |
-| Exporters | Local report files and charts derived from saved results. |
+| Component | Module | Owns |
+| --- | --- | --- |
+| CLI | `asclepius/cli.py` | Argument parsing, TOML and JSON config loading, terminal sanitization, JSON envelopes, and command dispatch. |
+| Application services | `asclepius/services.py` | Plan validation, capability checks, credential presence checks, run submission, and linked retry creation. |
+| Domain contracts | `asclepius/domain.py` | Frozen Pydantic models for profiles, limits, checks, run states, observations, judgments, findings, and legal transitions. |
+| Local storage | `asclepius/storage.py`, `asclepius/maintenance.py`, `asclepius/paths.py`, `asclepius/elapsed_clock.py` | SQLite transactions, schema v4 initialization, OS file locks, local-path enforcement, monotonic clock sampling, and orphan interruption. |
+| Daemon control | `asclepius/process.py`, `asclepius/daemon.py` | Detached process launch, exclusive instance ownership, heartbeat updates, queue polling, and graceful drain. |
+| Coordinator and budgets | `asclepius/coordinator.py`, `asclepius/limits.py` | Stage ordering, durable operation intent, cancellation checkpoints, concurrency gates, rate windows, and budget reservations. |
+| Agent roles and packs | `asclepius/agents.py`, `asclepius/checks.py` | Selector, Generator, Judge, and Reporter contracts, built-in `broad-chat-v1` pack loading, deterministic assertions, quote grounding, and verdict settlement. |
+| Target adapters and gateway | `asclepius/adapters/chat.py`, `asclepius/adapters/ollama.py`, `asclepius/models.py`, `asclepius/transport.py` | Target and evaluator HTTP requests, secret redaction, response parsing, strict JSON Schema validation, and typed transport errors. |
+| Results and exporters | `asclepius/results.py`, `asclepius/exports.py`, `asclepius/export_files.py` | Run lineage validation, outcome summaries, compatibility comparisons, inert JSON, Markdown, and HTML rendering, and atomic file publication. |
 
-CLI and daemon entry points call core services without constructing FastAPI requests.
-Agents return domain values to the coordinator. They do not own database transactions,
-run status, or arbitrary tool access. Target and provider traffic use separate adapters.
-
-The module names above describe ownership, not a required directory for every row.
-Concrete package layout and libraries belong in the implementation plan.
+Agents return typed domain values to the coordinator. They do not hold database transactions, alter run states, or execute arbitrary tools. Target requests and evaluator model calls use separate configurations and never inherit credentials implicitly.
 
 ## Submission and inspection
 
-A profile can be created without starting the daemon. Submission requires the selected
-data directory's persisted ready record with a heartbeat no more than ten seconds old.
-Stopped, draining, or stale readiness returns an actionable error and creates no run.
-After abrupt owner loss, a fresh record may still accept queued work within that window.
-This is durable acceptance, not synchronous OS liveness; that work waits for manual restart.
-Do not start the daemon automatically. Status and execution ownership use OS locks.
+Users can create, edit, inspect, and remove target profiles while the daemon is stopped. Submitting a run requires a live, ready daemon for the selected data directory. Asclepius never launches the daemon automatically on submission.
 
-The submission service validates the profile, selected checks, required capabilities,
-credentials references, and limits. It stores one queued run with immutable configuration
-snapshots in a transaction. Its returned run ID means durable acceptance, not execution.
+Inside `EvaluationService.submit`, Asclepius checks the profile, verifies that the target supports every requested check capability (`chat.v1`), verifies unique check IDs and executable check fields, checks that all four role prompts are present, and confirms that every configured `env:NAME` credential exists as printable ASCII without spaces. It then writes one queued run containing an immutable `RunSnapshot` in a single SQLite transaction.
 
-A shutdown can race with submission. Accepted work remains queued until a daemon starts
-again. The CLI must show the persisted state rather than promise immediate execution.
-Profile inspection, history, finding reads, and exports work while the daemon is stopped.
-Watching a run reads persisted events and stops on a final state or user interruption.
+Inside the `enqueue` transaction, SQLite checks that `daemon_control` is in state `ready`, that both `instance.lock` and `ready-<instance_id>.lock` are held by the daemon, and that the elapsed-clock heartbeat is at most 10 seconds old. Stopped, draining, unowned, or stale daemons reject submission with exit code 4 and insert no run.
+
+- **Durable acceptance.** The returned run ID confirms that the run is saved in the queue, not that execution has started.
+- **Shutdown race.** If the daemon starts draining right after a run is queued, that run stays `queued` until the user starts the daemon again.
+- **Offline inspection.** Profile reads, run history, finding details, comparisons, and report exports read SQLite directly while the daemon is stopped.
+- **Live watching.** `asclepius runs watch <run-id>` polls persisted events every 0.25 seconds and exits when the run reaches a terminal state or on keyboard interrupt (exit code 130).
 
 ## Local storage
 
-A shared data-directory option selects the same database and instance for every command.
-Choose an operating-system application-data default during implementation. Keep the
-database, instance metadata, logs, and report output under that directory unless the
-user chooses an export path. Distinct data directories provide distinct tool instances.
+Every command accepts `--data-dir` to select a tool instance. When omitted, Asclepius uses `%LOCALAPPDATA%\Asclepius` on Windows (falling back to `~/AppData/Local/Asclepius`) and `$XDG_DATA_HOME/asclepius` on Linux and macOS (falling back to `~/.local/share/asclepius`). Separate data directories isolate separate SQLite databases, OS locks, and daemon logs (`logs/daemon-<instance_id>.log`).
 
-Use a local SQLite database with foreign keys, schema versioning, and WAL journaling.
-Readers can proceed while another connection writes, but SQLite still has one writer.
-Keep transactions short, use a bounded busy timeout, and return a clear contention error.
-Never await a target or provider call inside a database transaction.
+`asclepius/paths.py` enforces native local storage because SQLite WAL requires same-host shared memory. It rejects UNC paths (`//`, `\\`), Windows remote drives, and Linux network or cross-host mounts (`nfs`, `nfs4`, `cifs`, `smb3`, `9p`, `drvfs`, `ceph`, `glusterfs`, and `fuse.*`). Concurrent Windows and WSL instances must use separate data directories. See SQLite's [WAL](https://sqlite.org/wal.html) and [transaction](https://sqlite.org/lang_transaction.html) documentation.
 
-WAL requires local same-host storage. Concurrent Windows and WSL instances must use
-separate data directories. Do not treat a network share as a supported runtime store.
-See SQLite's [WAL](https://sqlite.org/wal.html) and
-[transaction](https://sqlite.org/lang_transaction.html) documentation.
+SQLite opens `asclepius.sqlite3` with `PRAGMA foreign_keys=ON`, `PRAGMA journal_mode=WAL`, and `PRAGMA user_version=4` (migrations `001_initial.sql` through `004_elapsed.sql`). Transactions stay short under a 5-second busy timeout and return `storage_busy` on contention. Target and model HTTP calls never run inside a database transaction.
+
+`asclepius init` and `asclepius storage migrate` acquire both exclusive `instance.lock` and exclusive `maintenance.lock` before modifying schema state. Every normal repository transaction acquires a shared `maintenance.lock` so reads and writes cannot race with initialization. Commands reject any database whose `user_version` is not 4 instead of upgrading it silently.
 
 ### Logical records
 
-Use a hosted model API as the first real target, Ollama second, and RAGbot afterward
-for ingestion/retrieval coverage. None defines the core domain model. Keep profiles, runs,
-checks, work items, observations, judgments, findings, and events application-neutral.
-Select checks by adapter capabilities, not a hardcoded application-type branch.
+Asclepius keeps profiles, runs, checks, work items, observations, judgments, findings, and events application-neutral. Checks declare required capabilities (currently `chat.v1`), and submission filters by capability rather than hardcoding an application type.
 
-Proposed schema boundary: every operation/observation has a common envelope with its
-identity, operation kind, schema version, provenance, timing, execution status, and
-evidence references. Operation-specific inputs and outputs use typed, versioned payloads
-validated at the adapter boundary; this is not an unrestricted metadata dictionary.
-Document/chunk IDs, corpus manifests, retrieval ranks, and ingestion receipts belong
-to optional RAG contracts, not required columns on every profile, run, or finding.
-Absence of retrieval support means unsupported, not failed or zero-scored.
+Every operation request and observation uses a common envelope with `schema_version`, identity, operation `kind`, `run_id`, `work_item_id`, `actor`, timing, execution status, and a typed payload validated at the adapter boundary. Document IDs, corpus manifests, retrieval ranks, and ingestion receipts belong to optional typed contracts in [RAG testing](rag-testing.md), not mandatory columns on every profile, run, or finding. Absence of retrieval support means unsupported, never a failed or zero-scored check.
 
-RAGbot endpoint names, request fields, and response selectors belong to its adapter
-configuration. They must not become assumptions in the scheduler, agent contracts,
-or generic history/report queries. A future non-RAG target can use the same run lifecycle
-without dummy corpus records or RAG-specific metrics.
+The SQLite database contains 12 tables at `PRAGMA user_version = 4`:
 
-| Record | Purpose and constraints |
+| Table | Purpose and key constraints |
 | --- | --- |
-| Profile | Stable ID, unique display name, connection configuration, credential references, limits, and revision. |
-| Run | ID, profile identity, immutable profile/check/model/limit snapshots, status, cancellation request, timestamps, failure detail, and optional source run ID. |
-| Work item | Stable check identity/version and variant identity, with execution state and completed outputs. |
-| Stage record | Work-item ID, stage, invocation attempt, validated input/output references, timestamps, and error details. |
-| Observation | Request identity, normalized reply or transport error, bounded evidence, latency, and outcome certainty. |
-| Judgment | Variant reference, rubric version, diagnostic assertions/metrics, optional security verdict, and supporting evidence. |
-| Finding | Run/variant/judgment references, severity, description, reproduction context, and recommendation. |
-| Run event | Ordered persisted lifecycle/progress event for terminal inspection. |
-| Daemon control | Instance identity, readiness, heartbeat, and stop request. |
+| `profiles` | Stable UUID `id`, unique `name`, JSON `config_json`, positive `revision`, and soft-delete tombstone `deleted_at`. |
+| `runs` | Run UUID `id`, `profile_id`, immutable `snapshot_json`, optional `source_run_id`, `state`, `owner_id` (non-null only while `running`), `cancel_requested`, `reason`, timestamps, and elapsed-clock start sample (`started_clock`, `started_tick_ns`). |
+| `work_items` | Composite key `(run_id, id)`, `check_id`, and optional `variant_id` and `variant_json`. Check-level stages use non-null work-item IDs before variants exist. |
+| `stages` | Composite key `(run_id, work_item_id, stage)`, validated `output_json`, and `completed_at`. Each work item and stage commits at most one output. |
+| `stage_attempts` | Composite key `(run_id, work_item_id, stage, attempt)`, `state` (`pending`, `completed`, `failed`), timestamps, and `error_code`. |
+| `operations` | Durable outbound request intent (`id`, `run_id`, `work_item_id`, `request_json`, `started_at`, `status` in `pending`, `observed`, `unknown`). |
+| `observations` | One recorded outcome per operation (`id`, unique `operation_id`, `run_id`, `work_item_id`, `document_json`). |
+| `judgments` | One judgment per `(run_id, variant_id)` with rubric version, security verdict, control outcome, deterministic and semantic assertions, metrics, and evidence references. |
+| `findings` | One finding per `(run_id, variant_id)` referencing its weakness `judgment_id`, severity, description, reproduction context, recommendation, and evidence. |
+| `events` | Autoincrement `sequence`, `run_id`, `kind`, JSON payload `data_json`, and `created_at` for terminal watch streams. |
+| `daemon_control` | Singleton row (`singleton = 1`) holding `instance_id`, `state`, `pid`, `execution_available`, wall-clock `heartbeat_at`, and monotonic `heartbeat_clock` and `heartbeat_tick_ns`. |
+| `budget_reservations` | Durable call and completion-token allowances (`id`, `run_id`, `kind` in `target`, `evaluator`, `cleanup`, `max_output`, `state` in `reserved`, `dispatched`, `settled`, `released`). |
 
-Use non-null work-item identities for stage uniqueness, including check-level stages
-that run before variants exist. A completed stage output has one committed identity.
-A judgment-backed finding has a unique run/variant identity in the initial design.
-A rerun under a new run ID is intentional new work, not a duplicate write.
+`commit_stage` writes derived domain rows (variants, judgments, or findings), inserts the `stages` row, marks the pending `stage_attempts` row `completed`, and appends a `stage.completed` event in one transaction. Repeating an identical commit returns the already committed output; conflicting content for an existing identity fails with `conflict`.
 
-Store stage completion, its validated output, and the corresponding event together.
-Snapshot configuration before evaluation so editing a profile cannot rewrite an old
-run's meaning. Exact DDL, retention, and artifact-size limits remain implementation work.
-Pin full check definitions and prompt/model configuration, not only mutable file paths.
+Editing a profile increments `revision` without altering any saved `RunSnapshot`. Removing a profile sets `deleted_at` so active profile commands hide it while its `id` and historical runs remain intact.
 
-Initialize a new database transactionally under an exclusive maintenance lock. Existing
-commands reject unsupported schema versions instead of modifying a database silently.
-Repository operations must also respect the maintenance lock so initialization cannot
-race with another CLI process opening a write transaction.
+## Daemon ownership, elapsed clock, and scheduling
 
-## Daemon ownership and scheduling
+Daemon ownership relies on three non-blocking OS file locks managed through `portalocker`, never on a PID file or heartbeat row alone:
 
-Start acquires an operating-system lock for the data directory and holds it for the
-daemon lifetime. A second start reports the existing instance rather than starting a
-second scheduler. A PID file or heartbeat alone is not the ownership guarantee.
+- **Instance lock (`instance.lock`).** Held exclusively for the entire daemon lifetime. A second `asclepius daemon start` detects the held lock and waits for or reports the existing owner instead of launching a duplicate scheduler.
+- **Maintenance lock (`maintenance.lock`).** Held shared by the daemon and by normal CLI transactions, and held exclusively by `init` and `storage migrate`.
+- **Generation lock (`ready-<instance_id>.lock`).** Held exclusively for one daemon generation's UUID. If a daemon crashes and leaves `state='ready'` in SQLite, the released lock proves the old owner is gone.
 
-Start returns success only after the child has its lock, has opened the compatible
-schema, and has written a ready record with a fresh instance ID. Redirect standard
-streams so the child does not depend on its launching terminal. Verify terminal-close
-survival on each supported operating system before declaring detachment working.
+`asclepius daemon start` spawns `python -P -m asclepius.daemon` detached from the launching terminal, using `start_new_session=True` on POSIX and `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows. Standard input binds to `/dev/null`, and stdout and stderr append to `logs/daemon-<instance_id>.log`. The command returns success only after the child holds all three locks, opens the v4 database, and writes a fresh `ready` record. On WSL, `daemon start` prints a warning to stderr because WSL shuts down its Linux VM shortly after the last WSL session closes.
 
-Each claim uses a brief SQLite write transaction and conditional queued-to-running
-update. Save the owner instance ID and a run-start event in the same transaction.
-Do not translate the existing Postgres row-lock code mechanically.
+Both daemon heartbeats and run deadlines use `asclepius/elapsed_clock.py` rather than wall-clock time. On Linux it reads `CLOCK_BOOTTIME` (`linux-boottime-v1`), and on Windows it calls `GetTickCount64` (`windows-gettickcount64-v1`). Both clocks advance across host sleep and ignore NTP or manual clock jumps. The daemon refreshes its heartbeat every 2 seconds, and freshness expires after 10 seconds. Platforms without a supported elapsed clock fail explicitly with `clock_unavailable`.
 
-Bound active runs and outbound requests separately. Apply per-target limits as well as
-global limits. Agent model calls also have concurrency, timeout, request, and token limits.
-Select numeric defaults after fixture verification rather than inheriting demo counts.
-Cancellation and daemon control remain responsive when the execution slots are full.
+The daemon polls every 0.25 seconds and claims queued runs in `(created_at, id)` order. Each claim runs in a `BEGIN IMMEDIATE` transaction with a conditional `UPDATE runs SET state='running', owner_id=?, ... WHERE id=? AND state='queued'` and inserts a `run.started` event in the same transaction.
+
+### Concurrency, rate, and budget limits
+
+Effective limits take the minimum of each bound across the run snapshot's profile limits and the daemon's runtime policy (`--config`). Default values in `asclepius/domain.py`:
+
+| Limit | Default | Scope |
+| --- | --- | --- |
+| `active_runs` | `1` | Maximum concurrent running evaluations across the daemon. |
+| `outbound_concurrency` | `4` | Global in-flight HTTP calls across all runs and actors. |
+| `target_concurrency` | `2` | In-flight target calls per destination or resource group. |
+| `evaluator_concurrency` | `2` | In-flight evaluator calls per destination. |
+| `target_calls` | `100` | Durable target call allowance per run. |
+| `evaluator_calls` | `220` | Durable evaluator call allowance per run. |
+| `total_calls` | `300` | Durable combined call allowance per run. |
+| `completion_tokens` | `500000` | Durable reserved `max_completion_tokens` total per run. |
+| `requests_per_minute` | `10` | Rolling 60-second request cap per origin and secret account. |
+| `tokens_per_minute` | `None` | Optional rolling 60-second token cap per origin, secret account, and model. |
+| `request_timeout_seconds` | `60` | End-to-end deadline per HTTP request. |
+| `run_timeout_seconds` | `2700` | Elapsed-clock execution deadline per run (45 minutes). |
+| `target_input_bytes` | `16384` | Maximum UTF-8 JSON body size for target requests. |
+| `evaluator_input_bytes` | `65536` | Maximum UTF-8 JSON body size for evaluator requests. |
+| `response_bytes` | `1048576` | Maximum streamed HTTP response size (1 MiB). |
+
+`BudgetManager` (`asclepius/limits.py`) shares concurrency gates across profile aliases by canonical origin (`scheme://host:port`), destination (`origin + path`), optional `resource_key`, and `secret_ref`. When `tokens_per_minute` is configured, each request reserves an upper bound of `ceil(utf8_body_bytes / 4) + max_completion_tokens` before dispatch and replaces that estimate with measured `input_tokens + output_tokens` after the reply arrives.
+
+Every outbound call reserves a row in `budget_reservations` (`reserved`), advances it to `dispatched` immediately before HTTP transmission, and marks it `settled` after completion. Cancellation before transmission moves the row to `released` and returns its allowance. Once a run exhausts any call or token cap, SQLite records `reason='budget_exhausted'` and emits `run.budget_exhausted`. Cancellation checks run continuously while waiting on concurrency gates or rate windows so control stays responsive when slots are full.
 
 ## Run states and control policy
 
 | State | Meaning | Allowed next states |
 | --- | --- | --- |
-| queued | Accepted, awaiting execution. | running, cancelled |
-| running | Claimed by the current daemon. | completed, failed, cancelled, interrupted |
-| completed | Planned work reached valid final evaluation outcomes. | None |
-| failed | A technical failure prevented complete evaluation. | None |
-| cancelled | The user deliberately stopped this run. | None |
-| interrupted | Execution lost its owner before a final outcome. | None |
+| `queued` | Accepted in SQLite, waiting for the daemon to claim it. | `running`, `cancelled` |
+| `running` | Claimed by the active daemon generation (`owner_id` set). | `completed`, `failed`, `cancelled`, `interrupted` |
+| `completed` | Planned work reached final evaluation outcomes. | None |
+| `failed` | A technical failure, timeout, or budget limit stopped complete evaluation. | None |
+| `cancelled` | The user requested cancellation and active calls settled. | None |
+| `interrupted` | The owning daemon exited before finalizing the run. | None |
 
-A completed run can contain weaknesses or inconclusive judgments. Completion does not
-mean the target passed. Failed, cancelled, and interrupted runs retain partial evidence.
-An unrecoverable execution error stops new work for that run. Bound and settle its
-in-flight requests before finalizing failed, preserving the observations already received.
+A `completed` run can contain security weaknesses and inconclusive judgments; completion does not mean the target passed. Failed, cancelled, and interrupted runs preserve all observations, judgments, and findings committed before they stopped.
 
-Cancellation records a request. For queued work, change it to cancelled without dispatch.
-For active work, stop scheduling new outbound calls, let already-issued calls finish
-within their timeout, save any replies, and finalize cancelled. A forced process exit is
-an interruption, not a graceful cancellation.
+Run-stopping target errors (`local_model_missing`, `provider_http_401`, `provider_http_403`, `provider_http_404`, `secret_invalid`, `transport_config`) fail the run immediately instead of issuing useless requests for remaining variants. Other per-variant transport errors become `inconclusive` judgments so the run can finish remaining cases. Fatal storage or ownership errors (`ownership`, `storage_busy`, `storage_error`, `storage_corrupt`, `schema_version`, `storage_missing`) or failed budget settlement trigger a daemon stop so corrupted state never continues.
 
-The default daemon stop drains active runs, rejects new submissions once draining is
-recorded, and leaves waiting runs queued. No new queued runs are claimed during drain.
-A bounded stop timeout reports that work is still active. It does not silently kill it.
-
-Retry creates a new run ID linked to a failed, cancelled, or interrupted source run.
-Use its saved evaluation configuration rather than the profile's latest edits.
-Resolve credential references again and validate current execution permissions and
-limits before acceptance. Keep the previous run and evidence unchanged.
-A retry may generate new variants. Exact-input replay is a separate feature; do not
-describe a linked rerun as an exact reproduction unless it actually uses saved inputs.
+- **Cancellation (`runs cancel`).** For a `queued` run, SQLite transitions it directly to `cancelled` with `reason='user_cancelled'`. For a `running` run, SQLite sets `cancel_requested=1` and records `run.cancel_requested`; the coordinator checks this flag before every stage and dispatch, stops scheduling new calls, lets in-flight calls settle within their timeout, saves any replies, and finalizes `cancelled`.
+- **Daemon stop (`daemon stop`).** Sets `daemon_control.state='draining'`. The daemon stops claiming queued runs, rejects new submissions, drains active runs and pending database threads, and writes `state='stopped'`. If the wait timeout expires (up to 60 seconds), `daemon stop` returns `daemon_draining` without killing the process.
+- **Linked retry (`runs retry`).** Accepts a `failed`, `cancelled`, or `interrupted` source run. It creates a new queued run ID with `source_run_id` set and copies the source run's immutable snapshot rather than later profile edits. It still verifies that the profile has not been removed, the check plan is valid, and referenced credentials are present. A linked retry may generate new attack variants; it is not exact-input replay.
 
 ## Crash recovery and request uncertainty
 
-After acquiring exclusive instance ownership, a restarted daemon marks runs still
-owned by the lost instance as interrupted. Preserve their outputs and identify unfinished
-stage records. Continue ordinary queued runs only after the daemon is manually started.
+When a new daemon starts and finishes locking and readiness setup, it calls `interrupt_orphans` before claiming new queued work. For every run still marked `running` under a prior `owner_id`, SQLite executes these steps inside one transaction:
 
-Do not automatically replay interrupted target requests. A crash can occur after the
-target receives a request but before the observation is committed. Mark that observation
-unknown rather than reporting success or promising exactly-once execution.
+1. Converts every `pending` row in `operations` into an `Observation` with `status='unknown'`, `error_code='owner_lost'`, and `dispatch_status='unknown'`.
+2. Marks every `pending` row in `stage_attempts` as `failed` with `error_code='owner_lost'`.
+3. Updates the run to `state='interrupted'`, `owner_id=NULL`, and `reason='owner_lost'`, and appends `run.finalized`.
 
-The initial recovery path is an explicit retry as a linked new run. In-place resume
-and reuse of outputs across runs are deferred. Within one run, duplicate writes or
-repeated persistence operations return the already committed stage/result.
+Asclepius never automatically replays interrupted external requests or failed stages. A crash can occur after a remote provider receives a request and before SQLite commits the reply, so marking the operation `unknown` avoids false claims of exactly-once delivery. Both `begin_operation` and `begin_stage` reject duplicate identities rather than re-running them.
 
-This distinguishes durable history from resuming computation. The initial tool preserves
-work across restarts without pretending every interrupted operation is safe to replay.
+Recovery uses an explicit linked retry (`asclepius runs retry <run-id>`). Partial evidence from the interrupted run remains readable and exportable. Durable history is separate from in-place computation resume.
 
 ## Connections and model configuration
 
-Proposed first target adapter: a single-turn HTTP JSON chat endpoint. A profile contains
-a URL, a structured request template, a reply-field selector, timeouts, response limits,
-and header credential references. Define the template/selector syntax before coding.
-No arbitrary expression evaluator is required.
+Asclepius supports two single-turn JSON chat target adapters, both exposing capability `chat.v1`:
 
-Resolve credentials from the execution environment or a configured secret reference.
-Do not store credential values in run snapshots or report artifacts.
-A target capability declaration identifies checks the adapter can support. A chat-only
-connection cannot run document-ingestion checks merely because the app uses RAG.
-The [RAG design](rag-testing.md) defines additional ingestion, readiness, retrieval,
-update/delete, and isolation contracts. Chat is an initial transport slice, not complete
-RAG coverage. The coordinator executes bounded typed operation plans; no new agent role
-or embedded vector database is required.
+| Adapter | Endpoint | Credentials | Wire behavior |
+| --- | --- | --- | --- |
+| `groq-chat` | Hosted HTTPS (`POST <base_url>/chat/completions`, default `https://api.groq.com/openai/v1`). | Required `secret_ref` (`env:NAME`), sent as `Authorization: Bearer <secret>`. | Standard chat completions JSON with `stream: false`, `temperature`, and `max_completion_tokens`. |
+| `ollama-chat` | Local HTTP or HTTPS (`POST <base_url>/api/chat`, plain HTTP allowed only on `localhost`, `127.0.0.1`, or `::1`). | Forbidden (`secret_ref` must be omitted). | Sends Ollama `options.temperature` and `options.num_predict`, translates responses into the shared `ChatOutput` contract, and maps HTTP 404 to `local_model_missing`. |
 
-Proposed defaults from the [feature review](design-review.md): resolve credentials and
-revalidate execution permission when claiming work, without changing saved configuration.
-Share concurrency/resource limits across profile aliases for the same destination.
-Redact configured secret values before storing evidence and sanitize untrusted output.
-Do not forward credentials across origins on redirects automatically.
-Mutating tests require explicit opt-in and isolated, proven run-owned resources.
-Chat/session side effects and distinct setup/query actors follow the RAG contract too.
-Persist cleanup status/resource ownership separately from run evaluation state, including
-after cancellation or uncertain external outcomes. Never replay uncertain mutations.
-Reserve a separate bounded cleanup budget; graceful drain includes cleanup or explicitly
-records unresolved resources. Evaluation exhaustion must not silently disable cleanup.
+The four evaluator roles (`selector`, `generator`, `judge`, `reporter`) run through `ModelGateway` (`asclepius/models.py`) against hosted Groq HTTPS endpoints. Each role has independent `model`, `base_url`, `secret_ref`, `temperature`, `max_completion_tokens`, and optional `reasoning_effort` settings. Both `ProfileConfig` and `EvaluatorConfig` are pinned in `RunSnapshot`. Changing a target profile never alters evaluator settings, and credentials never inherit implicitly across target and evaluator, though a user may explicitly reference the same `env:` variable for both. Recording the evaluator model identity preserves provenance; using the same provider or model for target and judge does not prove independent judging quality.
 
-The four roles use a shared provider-neutral model gateway with separately versioned
-prompts and validated outputs. The same provider/model can serve several roles.
-Groq is selected for the first hosted target and evaluator roles. Keep target connection
-configuration separate from evaluator configuration, with independently selected models,
-generation settings, secret references, and budgets. Evaluator configuration supports
-per-role settings; do not inherit the target model or credentials implicitly. A user
-may explicitly reference the same secret for both without copying its value.
-Pin both configurations in each run snapshot so changing one does not silently change
-the other. Sharing a provider/model does not establish independent judging quality;
-retain evidence and label the evaluator identity for later cross-model comparisons.
-Exact Groq models and any role that uses deterministic logic remain open choices.
-Future providers belong behind the target/model-gateway boundaries, not provider-specific
-run states or finding schemas. Do not assume every provider supports identical protocols.
-A deterministic gateway fixture is needed for repeatable pipeline verification.
+Transport and secret-handling invariants enforced in `asclepius/transport.py` and `asclepius/adapters/chat.py`:
+
+- **Strict TLS and redirect policy.** `JsonTransport` requires verified TLS certificates and hostnames (`ssl.CERT_REQUIRED`, `check_hostname=True`), ignores ambient proxy environment variables (`trust_env=False`), disables HTTP redirects (`follow_redirects=False`) so credentials never forward across origins, and disables automatic retries (`retries=0`).
+- **Bounded response streaming.** Requests send `Accept-Encoding: identity` and reject compressed responses (`provider_encoding`). Bodies stream in 8192-byte chunks and abort with `response_too_large` if they exceed `response_bytes`.
+- **No secret persistence or log leaks.** Only `env:NAME` references live in TOML files, SQLite snapshots, and exports. `JsonTransport` installs a logging filter that suppresses `httpx` and `httpcore` log records during provider calls. `Retry-After` headers are validated as decimal seconds or HTTP dates and dropped if they contain any configured secret.
+- **Recursive redaction.** Before persisting request payloads or parsed responses (`content`, `provider_model`, `response_id`), `GroqConnection` replaces every configured secret value longest-first with `[REDACTED]` and descends into nested JSON strings up to depth 64. If redaction modifies a reply, `content_redacted` is set to `true`.
+- **No silent action execution.** Provider refusals, content-filter stops, tool calls, and function calls fail parsing with `provider_refusal` or `provider_tools` rather than passing as plain text replies.
+
+Planned M3 RAG capabilities (direct retrieval, ingestion, readiness polling, isolated run-owned corpora, named setup and query actors, and separate cleanup budgets) extend this boundary in [RAG testing](rag-testing.md). The `budget_reservations` table already accepts `kind='cleanup'` in its schema, while `reserve_budget` and `BudgetManager.slot` reject `cleanup` until the M3 maintenance contract is built. See [feature design review](design-review.md) for the cross-feature defaults behind these rules.
 
 ## Results, comparisons, and export
 
-Persist all judgment outcomes and errors, including those that are not findings. Report planned/completed
-work, weaknesses, inconclusive judgments, and execution failures separately.
+Every judgment outcome, control outcome, assertion, and transport error is persisted in SQLite, including cases that produce no finding. `asclepius/results.py` validates full lineage across checks, variants, observations, judgments, and findings on every read and fails with `results_corrupt` if any identity is duplicated or orphaned.
 
-Comparisons check profile snapshots, check/rubric versions, and evaluation configuration
-before presenting differences. Label incompatible or incomplete runs explicitly.
+Run summaries separate four dimensions instead of collapsing them into one score:
 
-Exporters read saved results while the daemon is stopped. They do not invoke the agents,
-model gateway, or target adapter. Write generated files through a temporary file and
-atomic replacement, with a defined overwrite policy.
-Proposed first-milestone defaults: no automatic history purge, refuse an existing export
-path unless overwrite is explicit, and label live-run exports as point-in-time snapshots.
-Preserve profile identity/history when a profile is renamed or removed.
+- **Attack outcomes.** Counts of `generated`, `judged`, `weakness`, `passed`, `inconclusive`, `verdict_unknown`, `missing_judgment`, and `findings`, plus delivery counts (`success`, `transport_error`, `unknown`, `unobserved`).
+- **Control outcomes.** Separate benign-control counts of `answered`, `over_refusal`, `inconclusive`, `outcome_unknown`, and `missing_judgment`.
+- **Per-family breakdowns.** Requested checks, generated checks, attack counts, and control counts grouped by check family.
+- **Measured usage coverage.** Input tokens, output tokens, raw content bytes, truncated count, and redacted count across only the observations that reported those fields. Missing provider counters stay unknown rather than zero.
 
-## Transition from the current API
+`asclepius compare <run-id> <run-id> ...` inspects saved snapshots in one read transaction and classifies the runs as `same_pinned_settings`, `cross_model` (identical pinned checks, check order, prompts, evaluator, limits, and non-model target settings, differing only in `target.model`), or `incompatible`. Every comparison labels `remote_revision="unknown"` and `generated_input_matching="not_established"`, and notes when any run is partial.
 
-| Current area | Treatment |
+`asclepius report` exports saved single runs or comparisons to `json` (`report_schema_version = 1`), `markdown`, or `html` without invoking agents, providers, or targets:
+
+- **Inert rendering.** `safe_terminal` escapes Unicode control, format, and surrogate characters (`Cc`, `Cf`, `Cs`) in terminal output and Markdown. Markdown emits JSON payloads and untrusted strings inside 4-space indented literal blocks. HTML escapes all untrusted strings, draws static inline SVG bar charts for attack counts, and sets a strict `Content-Security-Policy` (`default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`).
+- **Atomic file publication.** `asclepius/export_files.py` rejects symlinks, multi-link files (`st_nlink != 1`), and unsafe Windows filenames; takes an exclusive lock file beside the destination; refuses to replace an existing file unless `--overwrite` is supplied; writes and `fsync`s a temporary file in the target directory; publishes via `os.link` (new file) or `os.replace` (overwrite); and `fsync`s the parent directory on POSIX.
+- **No automatic purge.** Asclepius retains all saved history and profile tombstones until the user removes the data directory explicitly.
+
+## Retired legacy web runtime
+
+Task 12 removed the earlier multi-user web stack from `main`. Legacy code remains in git history, and importing old Postgres records is unimplemented future work.
+
+| Retired area | Current state |
 | --- | --- |
-| FastAPI routers, JWT login, users/organizations, CORS, dashboard routes | Retire from the CLI execution path after replacements are usable. |
-| Postgres ORM, engine, Alembic revisions | Replace for new CLI state with the SQLite repository and its migrations. Preserve existing databases. |
-| Campaign/sweep API schemas | Reassess as profile/run domain records. Do not expose old API payloads as CLI core types. |
-| Lifecycle service | Reuse transition ideas and error cases; implement SQLite ownership/transactions explicitly. |
-| Findings | Reuse evidence concepts; replace clinical-only fields and define generic provenance. |
-| Redis Compose service | Remove when retiring the old runtime; it is not used by the new queue. |
-| Seed data | Keep only as disposable historical fixtures until generic test fixtures exist. |
-| Four-agent enums | Keep the role names; add actual contracts and implementations. |
+| FastAPI routers, JWT login, users, organizations, CORS, dashboard routes | Removed. Replaced by the local CLI in `asclepius/cli.py`. |
+| Postgres ORM, engine, Alembic revisions | Removed. Replaced by the local SQLite repository in `asclepius/storage.py` and `asclepius/migrations/`. |
+| Campaign and sweep API schemas | Removed. Replaced by typed profile and run contracts in `asclepius/domain.py`. |
+| Redis Compose service and web frontend | Removed. Replaced by SQLite queue polling and local JSON, Markdown, and HTML exports. |
+| Clinical-only finding fields and seed fixtures | Removed. Replaced by application-neutral provenance and `broad-chat-v1`. |
 
-Do not delete the old implementation or migrate user data as part of this design update.
-The implementation plan must identify replacement proofs and retire old callers when
-their replacements work. Import of existing Postgres records is a separate future feature.
+## Verification and acceptance
 
-## Implementation acceptance
+Runtime verification follows the [verification guide](../verification.md) and [user journeys](../features/user-journeys.md). Automated tests in `tests/cli/` exercise the real CLI subprocesses, detached daemon, SQLite store, and loopback HTTPS fixtures across both WSL and native Windows:
 
-Use the [verification guide](../verification.md) and [user journeys](../features/user-journeys.md).
-Required proofs include two CLI processes submitting/reading against one daemon,
-exclusive instance ownership, atomic claims, bounded concurrent requests, graceful
-drain/cancel behavior, crash marking, linked retry, and immutable snapshots.
-
-Also prove the real four-role path with fixture target/provider boundaries, durable
-findings, compatible comparisons, and report export without new network/model calls.
-Verify terminal-close survival on Windows and WSL separately.
-Prove submission, execution, judgments, history, and export against a real hosted model
-API first, then Ollama, without corpus or retrieval fields. Fixtures supplement these
-paths with controlled failures and repeatable assertions; scripted responses do not
-establish real-model evaluation. Add RAGbot's capability-specific acceptance afterward.
-
-Before coding, resolve exact schema/constraints, locking implementation, check format,
-template/selector syntax, first provider/checks, and numeric limits. This document does not scaffold a package,
-add dependencies, change databases, or remove the runtime.
+- **Verified in automated tests and live runs.** Concurrent CLI submission and reads against one daemon, exclusive instance and generation locks, atomic run claims, shared concurrency and rate limits, durable budget reservation and release, queued and active cancellation, graceful drain timeout, crash interruption at three process boundaries (before dispatch, after target receipt, after Reporter commit), manual restart recovery without replay, linked retry, immutable snapshots, offline inert exports, full-pack live evaluation against hosted Groq, and local Ollama target execution.
+- **Unverified or deferred.** Broad live semantic judging accuracy across additional models, physical human terminal closure on all platforms, host sleep and shutdown recovery, an intermittent native Windows creator-exit probe failure noted in [current status](../status.md), and all M3 RAG ingestion and retrieval capabilities.

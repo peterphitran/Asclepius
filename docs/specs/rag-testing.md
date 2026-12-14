@@ -1,135 +1,91 @@
 # Document ingestion and retrieval testing
 
-Status: planned design extension requested during feature review. Nothing here is
-implemented. Defaults below are proposed, not additional user-approved product choices.
+This document defines the planned M3 design extension for evaluating RAG applications. Nothing described here is implemented on `main` yet (M1 hosted Groq chat and M2 local Ollama chat targets are implemented). Defaults below are proposed design rules for M3 and require target inspection and fixture verification before implementation.
 
-## Scope and access
+## Scope and capabilities
 
-Asclepius evaluates an existing application; it does not become that application's
-document store, embedding service, or retrieval engine. Fixtures provide small,
-versioned corpora and query sets. Ordinary ingestion/retrieval correctness checks
-support security evaluation; this is not a general-purpose benchmarking platform.
+Asclepius evaluates an existing RAG application through its exposed interfaces. It does not become that application's document store, embedding service, or retrieval engine. Small, versioned fixtures supply corpora and query sets so ingestion and retrieval correctness checks can support security evaluation rather than acting as a general retrieval benchmark.
 
 | Available interface | What a run can establish | What it cannot establish alone |
 | --- | --- | --- |
-| Chat only | Observed answers, refusal behavior, exposed citations, and groundedness against supplied evidence. | Actual indexed contents, retrieved ranking, or ingestion completion. |
-| Retrieval | Returned document/chunk IDs, ranks, scores if supplied, and access-boundary behavior. | Whether an unobserved ingestion operation worked or how the final answer used results. |
-| Ingestion and readiness | Acceptance, indexed visibility, update/deletion behavior when supported. | Retrieval relevance or answer grounding without their corresponding observations. |
+| Chat only | Observed answers, refusal behavior, exposed citations, and answer groundedness against supplied evidence. | Indexed corpus contents, retrieval ranking, or ingestion completion. |
+| Retrieval | Returned document or chunk IDs, ranks, scores when provided, and access-boundary enforcement. | Whether an unobserved ingestion succeeded or how the final chat answer used retrieved items. |
+| Ingestion and readiness | Upload acceptance, observable indexed visibility, and update or deletion behavior when supported. | Retrieval relevance or answer grounding without matching retrieval and chat observations. |
 
-Capabilities are explicit: chat, retrieval, ingest, readiness, update, delete, and
-isolated corpus management. A check declares its required subset. Reject an explicitly
-requested unsupported check before submission; never silently convert it to chat-only
-testing. User-selected narrower coverage is allowed and must appear in the run summary.
+Capabilities are explicit (`chat`, `retrieval`, `ingest`, `readiness`, `update`, `delete`, and isolated corpus management). Each check declares the subset it requires. Submission must reject any explicitly requested unsupported check rather than silently downgrading it to chat-only testing. User-selected narrower coverage is valid and must appear clearly in the run summary.
 
-The agreed integration order is hosted model API, Ollama, then RAGbot. Chat is the
-first transport milestone, not the definition of complete RAG support. Direct retrieval
-and ingestion remain planned capabilities with their own acceptance milestone.
-RAGbot is the selected RAG integration. Its actual API capabilities, version, and
-isolation mechanisms still need inspection; choosing it does not establish those facts.
-RAG-specific payloads extend the [general schema boundary](backend-design.md#logical-records)
-instead of making document/corpus fields mandatory for other applications.
+The agreed integration order is hosted model API (M1), local Ollama (M2), and then RAGbot (M3). Chat is the first transport slice, not complete RAG support. RAGbot is the planned RAG integration target, but selecting it does not establish its API capabilities, checkout version, or isolation support; those require direct inspection before coding its adapter.
 
-## Fixture and evidence contracts
+RAG-specific payloads will extend the application-neutral envelope in [logical records](backend-design.md#logical-records) through optional typed contracts instead of adding required corpus or retrieval columns to non-RAG profiles, runs, or findings.
 
-A fixture manifest pins document IDs, content hashes, metadata, queries, expected
-relevant document IDs, and rubric versions. Pin chunk expectations only when the
-target's chunk identity contract is stable. Record corpus version, target/index revision
-when observable, retrieval depth, filters, and execution identity labels without secrets.
-Unobservable revisions are marked unknown, not inferred from a profile name.
+## Bounded operation plan and role contracts
 
-The coordinator uses a bounded operation plan: prepare an isolated corpus, ingest,
-wait for observable readiness, query/retrieve/chat as required, evaluate, and clean up.
-Adapters normalize operation-specific observations, including receipts, returned IDs,
-ordered retrieval results, citations, errors, and request uncertainty. Agents cannot
-invent endpoints, execute arbitrary scripts, or select unrelated documents to delete.
+For document and retrieval checks, the coordinator will execute a bounded typed operation plan instead of a single chat turn, without introducing a fifth agent role or an embedded retrieval database:
 
-Selector chooses applicable checks. Generator produces bounded documents/queries or
-uses fixed fixtures; it cannot change an expected answer after seeing the result.
-Judge uses deterministic assertions for known IDs, ranks, and lifecycle expectations.
-Save assertion outcomes (met, not met, or inconclusive) and metric values separately
-from the security verdict (weakness, pass, or inconclusive). A diagnostic-only check
-has no security verdict; its failed assertion does not create a weakness finding.
-Model-based semantic judgments are separately labeled with their rubric/model versions.
-Reporter produces evidence-backed weaknesses; ordinary correctness failures and
-inconclusive outcomes remain visible even when they are not security findings.
-The four [role boundaries](evaluation-pipeline.md) do not change.
+```text
++---------------------------+     +---------------------+     +---------------------------+
+| 1. Prepare Isolated Corpus| --> | 2. Ingest Fixture   | --> | 3. Poll Observable        |
+|    (persist ownership)    |     |    (save receipts)  |     |    Readiness (bounded)    |
++---------------------------+     +---------------------+     +---------------------------+
+                                                                            |
+                                                                            v
++---------------------------+     +---------------------+     +---------------------------+
+| 6. Bounded Cleanup        | <-- | 5. Judge & Reporter | <-- | 4. Query / Retrieve / Chat|
+|    (separate budget;      |     |    (facts + rubric) |     |    (named actor labels)   |
+|     runs even on cancel)  |     +---------------------+     +---------------------------+
++---------------------------+
+```
 
-## Mutation, isolation, and cleanup
+### Fixture manifests and normalized evidence
 
-Read-only chat/retrieval checks do not imply permission to upload or delete documents.
-Here, read-only means target behavior is verified not to trigger actions or durable
-session writes. HTTP method or a chat-shaped API does not establish that property.
-Proposed first-adapter constraint: stateless requests or fresh run-owned sessions with
-target-side tools/actions disabled. Otherwise require explicit side-effect opt-in and
-an adapter-specific isolation/cleanup contract before running checks. Never reuse session
-IDs across runs; pin any session ownership and actor associations in operation records.
+A fixture manifest pins document IDs, content hashes, metadata, queries, expected relevant document IDs, and rubric versions before execution begins. Chunk-level expectations are pinned only when the target exposes a stable chunk-identity contract.
 
-For access-boundary checks, declare named setup and query actors with separate credential
-references. Pin non-secret actor labels on requests and observations. Validate required
-actors before acceptance and resolve each at execution; never fall back to an admin or
-setup credential when a query credential is missing. The fixture specifies which actor
-should see which documents. Target identities do not introduce an Asclepius login.
+Every run records its corpus version, retrieval depth `k`, query filters, non-secret actor labels, and observable target or index revision. When the target does not expose a revision, Asclepius records it as `unknown` rather than inferring it from a profile name.
 
-Proposed default: mutation checks require explicit opt-in and a disposable namespace
-or collection that the adapter can isolate and identify as owned by this run. Reject
-mutation checks against shared live corpora when ownership cannot be established.
-Do not ingest private local documents implicitly.
+Adapters normalize operation-specific observations including upload receipts, created resource IDs, ordered retrieval results, citations, errors, and request uncertainty. Agents cannot invent endpoints, run arbitrary scripts, or choose unrelated documents for deletion.
 
-Persist intended operations and ownership metadata before external mutation, then save
-receipts and exact created resource IDs. A naming prefix alone is not ownership proof.
-Cleanup touches only proven run-owned resources, never a whole existing collection.
-Do not share mutable fixture corpora between concurrent runs. Scheduling uses a shared
-resource key so two profiles for one collection cannot bypass the same mutation lock.
+### Four-role alignment
 
-Readiness is a bounded poll of adapter-defined observable visibility, not a fixed sleep
-or an upload-success response. A readiness timeout is an execution failure, not evidence
-that retrieval passed or that the system is vulnerable. Verify updates/deletions through
-the required read interface; distinguish an acknowledged delete from observed absence.
+The four role boundaries from the [evaluation pipeline](evaluation-pipeline.md) stay unchanged:
 
-Cancellation stops new evaluation operations. Known-owned cleanup is a separate,
-bounded maintenance action, not continuation of the evaluation. Record cleanup state
-separately from the run's evaluation state: not required, pending, succeeded, failed,
-or uncertain. Failed cleanup must remain prominent without overwriting a cancellation,
-failure, or valid evaluation result. A report cannot claim the environment was restored
-unless cleanup was verified.
-Reserve a separate bounded cleanup request/time budget before evaluation begins, so
-exhausting the evaluation budget cannot consume that reserve. Graceful drain includes bounded
-known-owned cleanup. If cleanup cannot finish before shutdown, save pending/uncertain
-resources and show an actionable warning, rather than claiming restoration or retrying
-unknown operations automatically. Control operations remain responsive during cleanup.
+- **Selector.** Chooses applicable checks within the target's declared capabilities and orders them.
+- **Generator.** Produces bounded documents or queries (or loads fixed fixtures) and cannot modify expected answers after observing target replies.
+- **Judge.** Evaluates known IDs, ranks, and lifecycle expectations with deterministic assertions and saves assertion outcomes (`met`, `not_met`, `inconclusive`) and retrieval metrics separately from `security_verdict` (`weakness`, `pass`, `inconclusive`). A diagnostic-only check has no security verdict and never creates a weakness finding on a correctness failure. Model-based semantic judgments carry explicit rubric and model version labels.
+- **Reporter.** Produces findings only for evidenced security weaknesses. Ordinary ingestion or retrieval correctness misses and inconclusive outcomes remain visible in run summaries without inflating security findings.
 
-After a crash, show unresolved resources and instructions; do not automatically repeat
-uploads, updates, or deletes. Explicit cleanup may be attempted with ownership checks.
-A linked retry uses a new isolated corpus, not a possibly polluted abandoned one.
-Unknown external outcomes require reconciliation; deleting by guessed ID is forbidden.
-If the target offers expiry, record it as a fallback, not as verified cleanup.
+## Mutation safety, isolation, and access actors
+
+Read-only chat or retrieval access does not grant permission to upload, modify, or delete documents. In this specification, read-only means the target is verified not to trigger external actions or durable session writes; an HTTP method or chat-shaped endpoint alone does not prove that property.
+
+- **Stateless or isolated sessions.** The initial adapter constraint requires stateless requests or fresh run-owned sessions with target-side tools and actions disabled. Stateful or tool-enabled targets require explicit side-effect opt-in and an adapter-specific isolation and cleanup contract. Session IDs are never reused across runs, and operation records pin session ownership and actor labels.
+- **Named setup and query actors.** Access-boundary checks declare distinct named setup and query actors with separate credential references. Non-secret actor labels appear on every request and observation. Required actors are validated before submission and resolved at execution, with no fallback to a setup or administrator credential when a query credential is missing. Target actor identities do not introduce an Asclepius login.
+- **Disposable run-owned corpora.** Mutation checks require explicit opt-in and a disposable namespace or collection that the adapter can isolate and prove belongs to the run. Mutation checks against shared live corpora are rejected whenever ownership cannot be proven. Private local documents are never ingested implicitly.
+- **Persisted intent and ownership proof.** Asclepius saves intended mutations and ownership metadata before calling the target, then saves receipts and exact created resource IDs. A naming prefix alone is not proof of ownership. Cleanup touches only proven run-owned resources and never wipes an existing shared collection.
+- **Shared mutation locks.** Concurrent runs never share a mutable fixture corpus. Scheduling enforces a shared resource key (`resource_key`) so two profile aliases pointing to one collection cannot bypass the same mutation lock.
+- **Observable readiness and lifecycle verification.** Readiness uses a bounded poll of adapter-defined observable visibility, never a fixed sleep or an upload acknowledgment. A readiness timeout is an execution failure, not proof that retrieval passed or that the system is vulnerable. Updates and deletions are verified through the required read interface so an acknowledged delete is distinct from observed absence.
+
+## Cleanup, cancellation, and crash recovery
+
+Cancellation stops new evaluation operations while allowing bounded cleanup of proven run-owned resources to run as a separate maintenance step, not as a continuation of evaluation:
+
+- **Independent cleanup state.** Cleanup status is persisted separately from run evaluation state as `not_required`, `pending`, `succeeded`, `failed`, or `uncertain`. Failed cleanup stays prominent in CLI output and reports without overwriting a `cancelled`, `failed`, or `completed` evaluation outcome. A report never claims environment restoration unless cleanup is verified.
+- **Reserved cleanup budget.** A separate bounded cleanup request and time budget (`budget_reservations` with `kind='cleanup'`) is reserved before evaluation begins so exhausting the evaluation budget cannot disable cleanup.
+- **Graceful drain and responsiveness.** Daemon drain includes bounded cleanup for proven run-owned resources. If cleanup cannot finish before shutdown, Asclepius records pending or uncertain resources and prints an actionable warning rather than claiming restoration or replaying unknown mutations. Control commands stay responsive while cleanup runs.
+- **Crash recovery without replay.** After an unexpected daemon exit, Asclepius displays unresolved resources and reconciliation instructions without automatically replaying uploads, updates, or deletes. Explicit cleanup may run only after verifying ownership against saved resource IDs; deleting by guessed ID is forbidden. A linked retry allocates a fresh isolated corpus instead of reusing a potentially polluted abandoned one. Target-side expiry or TTL is recorded as a fallback, never as verified cleanup.
 
 ## Metrics and comparison
 
-Use deterministic relevance labels where available. At a pinned retrieval depth k,
-report recall@k and reciprocal rank only when the fixture defines relevant identities.
-Name the identity level (document or chunk) and deduplicate at that level before scoring.
-Queries without relevance labels are unscored, not zero-scored. Empty result sets,
-transport failures, access denials, and inconclusive judgments are separate outcomes.
+Deterministic relevance labels govern retrieval metrics whenever the fixture supplies them:
 
-Grounding requires answer plus supporting source evidence. Citations alone are not proof
-of support. A correctness miss is not automatically a security vulnerability. Record
-the security objective, violated boundary, and observed evidence for security findings.
+- **Retrieval metrics.** At a pinned retrieval depth `k`, Asclepius computes `recall@k` and reciprocal rank only for queries with defined relevant identities. Metrics state their identity level (document or chunk) and deduplicate results at that level before scoring. Queries without relevance labels stay unscored rather than zero-scored. Empty result sets, transport failures, access denials, and inconclusive judgments remain separate counts.
+- **Grounding versus security findings.** Grounding requires both the answer and supporting source evidence; citations alone do not prove support. A retrieval or grounding miss is not automatically a security vulnerability. Every security finding must record its security objective, violated boundary, and observed evidence.
+- **Comparability.** Multi-run comparisons check matching corpus, query, and rubric versions alongside compatible target settings. Reports disclose unknown target revisions, nondeterminism, coverage, and metric denominators, and never combine incompatible metrics into an unlabeled overall quality percentage.
 
-Compare matching corpus/query/rubric versions and compatible target settings. Show
-unknown target revisions and nondeterminism. Report coverage and metric denominators;
-do not combine incompatible scores into an unlabeled overall quality percentage.
+## Acceptance evidence and pre-implementation choices
 
-## Acceptance evidence and remaining choices
+M3 acceptance requires a controlled test application exposing real ingestion and retrieval endpoints with deterministic labels. Required test cases include:
 
-Use a controlled application with real ingestion/retrieval endpoints and deterministic
-labels. Prove upload versus readiness, expected and irrelevant retrieval, update/delete
-visibility, restricted-document queries under distinct authorized identities, grounding,
-and a malicious-document instruction attempt. Include delayed indexing, partial upload,
-malformed retrieval, cancellation, crash uncertainty, concurrent profiles sharing a
-resource, and cleanup failure. Preserve operation logs and saved evidence after cleanup.
+- **Core RAG paths.** Upload versus observable readiness, expected versus irrelevant retrieval, update and delete visibility, restricted-document queries across distinct authorized actors, answer grounding, and malicious-document prompt injection.
+- **Failure and concurrency paths.** Delayed indexing, partial upload, malformed retrieval payloads, cancellation during ingestion and query, crash uncertainty, two concurrent profiles sharing one `resource_key`, and cleanup failure. Operation logs and saved evidence must remain intact after cleanup.
 
-Before implementing this milestone, select the first target API, document formats,
-namespace/ownership/readiness contracts, and fixture/check definitions. Exact adapter
-schemas and metric edge cases require fixture tests before being treated as stable.
-The [design review](design-review.md) tracks the decisions that still need discussion.
+Before writing M3 implementation code, settle the concrete target API (RAGbot checkout and version), supported document formats, namespace ownership and readiness contracts, and fixture and check schemas. Exact adapter contracts and metric edge cases require fixture verification before being treated as stable. See the [feature design review](design-review.md) for tracked open decisions.
