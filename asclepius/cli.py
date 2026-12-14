@@ -184,13 +184,12 @@ def _repo(options) -> Repository:
     return Repository(data_directory(options.data_dir))
 
 
-async def _config_validate(options, json_output: bool) -> None:
+async def _config_validate(options, json_output: bool):
     loader = load_evaluator if options.kind == "evaluator" else load_target
     loader(options.path)
     if json_output:
-        print(json.dumps({"schema_version": 1, "ok": True, "kind": options.kind}))
-    else:
-        print(f"Valid {options.kind} configuration.")
+        return {"kind": options.kind}
+    print(f"Valid {options.kind} configuration.")
 
 
 async def _init(options, json_output: bool):

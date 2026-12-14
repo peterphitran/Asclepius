@@ -285,3 +285,11 @@ def test_remove_does_not_resolve_a_mutable_name_twice(tmp_path, monkeypatch, cap
     with pytest.raises(AppError):
         run(original(repo, first_id))
     assert str(run(original(repo, second_id)).id) == second_id
+
+
+@pytest.mark.parametrize("kind", ["target", "evaluator"])
+def test_config_validate_json_uses_standard_envelope(tmp_path, kind):
+    path = target_file(tmp_path) if kind == "target" else evaluator_file(tmp_path)
+    result = cli(tmp_path / "store", "config", "validate", str(path), "--kind", kind)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"schema_version": 1, "ok": True, "data": {"kind": kind}}
