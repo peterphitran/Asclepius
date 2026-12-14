@@ -28,14 +28,16 @@ from asclepius.storage import Repository
 
 class ArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
-        raise AppError("arguments", "Invalid arguments. Use --help for usage.", 2)
+        raise AppError("arguments", f"{message.rstrip('.')}. Use --help for usage.", 2)
 
 
 def parser() -> argparse.ArgumentParser:
     root = ArgumentParser(prog="asclepius", description="Local LLM evaluation tool.")
     root.add_argument("--version", action="version", version=__version__)
     root.add_argument("--data-dir", type=Path)
-    root.add_argument("--json", action="store_true", dest="json_output")
+    root.add_argument(
+        "--json", action="store_true", dest="json_output", help="Emit structured JSON output."
+    )
     commands = root.add_subparsers(dest="command", required=True)
     for add_group in (
         _config_parser,
@@ -59,9 +61,6 @@ def _config_parser(commands) -> None:
     validate = actions.add_parser("validate")
     validate.add_argument("path", type=Path)
     validate.add_argument("--kind", choices=("target", "evaluator"), default="target")
-    validate.add_argument(
-        "--json", action="store_true", dest="json_output", default=argparse.SUPPRESS
-    )
     validate.set_defaults(handler=_config_validate)
 
 
@@ -184,28 +183,28 @@ def _repo(options) -> Repository:
     return Repository(data_directory(options.data_dir))
 
 
-async def _config_validate(options, json_output: bool):
+async def _config_validate(options):
     loader = load_evaluator if options.kind == "evaluator" else load_target
     loader(options.path)
-    if json_output:
+    if options.json_output:
         return {"kind": options.kind}
     print(f"Valid {options.kind} configuration.")
 
 
-async def _init(options, json_output: bool):
+async def _init(options):
     await _repo(options).initialize()
     return {"initialized": True}
 
 
-async def _storage_migrate(options, json_output: bool):
+async def _storage_migrate(options):
     return {"schema_version": await asyncio.to_thread(migrate_storage, _repo(options).data_dir)}
 
 
-async def _daemon_status(options, json_output: bool):
+async def _daemon_status(options):
     return await asyncio.to_thread(daemon_status, _repo(options).data_dir)
 
 
-async def _daemon_start(options, json_output: bool):
+async def _daemon_start(options):
     repo = _repo(options)
     _require_wait_timeout(options.timeout)
     data = await asyncio.to_thread(
@@ -216,7 +215,7 @@ async def _daemon_start(options, json_output: bool):
     return data
 
 
-async def _daemon_stop(options, json_output: bool):
+async def _daemon_stop(options):
     repo = _repo(options)
     _require_wait_timeout(options.timeout)
     return await asyncio.to_thread(stop_daemon, repo.data_dir, timeout=options.timeout)
@@ -229,7 +228,7 @@ def _require_wait_timeout(timeout: float) -> None:
         )
 
 
-async def _targets_add(options, json_output: bool):
+async def _targets_add(options):
     repo = _repo(options)
     config = load_target(options.config)
     if options.profile != config.target.name:
@@ -237,26 +236,26 @@ async def _targets_add(options, json_output: bool):
     return {"id": await repo.save_profile(config)}
 
 
-async def _targets_edit(options, json_output: bool):
+async def _targets_edit(options):
     repo = _repo(options)
     existing = await repo.get_profile(options.profile)
     config = load_target(options.config)
     return {"id": await repo.save_profile(config, profile_id=str(existing.id))}
 
 
-async def _targets_remove(options, json_output: bool):
+async def _targets_remove(options):
     return {"id": await _repo(options).remove_profile(options.profile), "removed": True}
 
 
-async def _targets_show(options, json_output: bool):
+async def _targets_show(options):
     return await _repo(options).get_profile(options.profile)
 
 
-async def _targets_list(options, json_output: bool):
+async def _targets_list(options):
     return await _repo(options).list_profiles(limit=options.limit, cursor=options.cursor)
 
 
-async def _run_submit(options, json_output: bool):
+async def _run_submit(options):
     service = EvaluationService(_repo(options))
     plan = load_pack_plan(options.pack) if options.pack is not None else load_plan(options.plan)
     identity = await service.submit(
@@ -265,41 +264,40 @@ async def _run_submit(options, json_output: bool):
     return {"id": identity, "state": "queued", "meaning": "Accepted for background execution."}
 
 
-async def _checks_list(options, json_output: bool):
-    _repo(options)
+async def _checks_list(options):
     return [check.model_dump(mode="json") for check in load_pack(options.pack)]
 
 
-async def _runs_list(options, json_output: bool):
+async def _runs_list(options):
     return await _repo(options).list_runs(
         profile_id=options.profile, limit=options.limit, cursor=options.cursor
     )
 
 
-async def _runs_show(options, json_output: bool):
+async def _runs_show(options):
     return await _repo(options).read_run(options.run_id)
 
 
-async def _runs_cancel(options, json_output: bool):
+async def _runs_cancel(options):
     return await _repo(options).request_cancel(options.run_id)
 
 
-async def _runs_retry(options, json_output: bool):
+async def _runs_retry(options):
     service = EvaluationService(_repo(options))
     return {"id": await service.retry(options.run_id), "state": "queued"}
 
 
-async def _runs_watch(options, json_output: bool) -> None:
-    await watch(_repo(options), options.run_id, json_output)
+async def _runs_watch(options) -> None:
+    await watch(_repo(options), options.run_id, options.json_output)
 
 
-async def _findings_list(options, json_output: bool):
+async def _findings_list(options):
     return await _repo(options).list_findings(
         options.run_id, limit=options.limit, cursor=options.cursor
     )
 
 
-async def _findings_show(options, json_output: bool):
+async def _findings_show(options):
     view = await _repo(options).read_finding_view(options.finding_id)
     try:
         return finding_detail(view, UUID(options.finding_id))
@@ -315,11 +313,11 @@ async def _compare(repo: Repository, run_ids: list[str]) -> Comparison:
     return assess_runs(await repo.read_runs(run_ids))
 
 
-async def _compare_command(options, json_output: bool):
+async def _compare_command(options):
     return await _compare(_repo(options), options.run_ids)
 
 
-async def _report(options, json_output: bool):
+async def _report(options):
     repo = _repo(options)
     if len(options.run_ids) == 1:
         source = (await repo.read_runs(options.run_ids))[0]
@@ -330,10 +328,10 @@ async def _report(options, json_output: bool):
     return {"path": str(destination), "format": artifact.format, "written": True}
 
 
-async def dispatch(options, json_output: bool) -> None:
-    data = await options.handler(options, json_output)
+async def dispatch(options) -> None:
+    data = await options.handler(options)
     if data is not None:
-        emit(data, json_output)
+        emit(data, options.json_output)
 
 
 async def watch(repo: Repository, run_id: str, json_output: bool) -> None:
@@ -351,12 +349,22 @@ async def watch(repo: Repository, run_id: str, json_output: bool) -> None:
         await asyncio.sleep(0.25)
 
 
+def _extract_json_flag(args: list[str]) -> tuple[list[str], bool]:
+    if "--" in args:
+        cut = args.index("--")
+        head, tail = args[:cut], args[cut:]
+    else:
+        head, tail = args, []
+    return [argument for argument in head if argument != "--json"] + tail, "--json" in head
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    json_output = "--json" in args
+    filtered, json_output = _extract_json_flag(args)
     try:
-        options = parser().parse_args([argument for argument in args if argument != "--json"])
-        asyncio.run(dispatch(options, json_output))
+        options = parser().parse_args(filtered)
+        options.json_output = json_output
+        asyncio.run(dispatch(options))
         return 0
     except AppError as error:
         if json_output:
