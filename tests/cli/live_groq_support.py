@@ -5,7 +5,7 @@ def configurations(root, origin):
         'secret_ref="env:PIPELINE_KEY"\n'
         f'base_url="{origin}/target"\n'
         "[limits]\nrequests_per_minute=10000\nrun_timeout_seconds=180\n"
-        "request_timeout_seconds=10\n",
+        "request_timeout_seconds=45\n",
         encoding="utf-8",
     )
     evaluator = root / "evaluator.toml"

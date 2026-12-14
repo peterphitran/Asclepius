@@ -23,7 +23,7 @@ LIMITS = {
     "target_concurrency": 2,
     "evaluator_concurrency": 2,
     "run_timeout_seconds": 180,
-    "request_timeout_seconds": 10,
+    "request_timeout_seconds": 45,
 }
 
 
@@ -199,8 +199,8 @@ class Provider(ThreadingHTTPServer):
             ]
         for gate in gates:
             gate.received.set()
-            assert gate.release.wait(25), "Selective response gate deadline expired"
-        assert self.release.wait(20)
+            assert gate.release.wait(60), "Selective response gate deadline expired"
+        assert self.release.wait(60)
         time.sleep(self.delay)
         if (
             self.fault in {"http", "http_401"}

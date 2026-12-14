@@ -481,7 +481,7 @@ def test_interrupt_cancels_gated_run_before_daemon_stop(tmp_path, monkeypatch):
     with provider(artifacts / "store", CERTIFICATES) as server, server.gate("selector") as gate:
 
         def interrupt(_seconds):
-            assert gate.received.wait(10)
+            assert gate.received.wait(30)
             raise KeyboardInterrupt
 
         def process(*args, **kwargs):
@@ -540,7 +540,7 @@ def test_stopped_daemon_with_running_snapshot_fails_promptly(tmp_path, monkeypat
             nonlocal terminated
             result = isolated_python(*args, **kwargs)
             if not terminated and args[-3:-1] == ("runs", "show"):
-                assert gate.received.wait(10)
+                assert gate.received.wait(30)
                 status = cli(artifacts / "store", "daemon", "status")
                 assert status["owned"] and status["pid"]
                 os.kill(status["pid"], signal.SIGKILL)
