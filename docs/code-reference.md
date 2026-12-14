@@ -58,48 +58,49 @@ The front desk. Reads the command line, calls the right module, prints the resul
 
 | Name | Lines | What it does |
 |---|---|---|
-| `ArgumentParser` | 29-31 | A copy of Python's argument parser that, on bad input, raises `AppError` (exit 2) instead of printing usage and quitting. Keeps every error in one format. |
-| `parser()` | 34-53 | Builds the top-level parser (`--version`, `--data-dir`, `--json`), then calls one `_*_parser` helper per command group. |
-| `_config_parser(commands)` | 56-65 | Adds `config validate` (a file path, `--kind target|evaluator`, and its own `--json`). Each helper attaches the command's handler with `set_defaults(handler=...)`. |
-| `_init_parser(commands)` | 68-70 | Adds `init`. |
-| `_targets_parser(commands)` | 73-87 | Adds `targets add/edit/list/show/remove`. |
-| `_runs_parser(commands)` | 90-112 | Adds `runs submit/list/show/cancel/retry/watch`. `submit` takes a profile, either `--plan` or `--pack`, and `--evaluator`. |
-| `_findings_parser(commands)` | 115-124 | Adds `findings list/show`. |
-| `_daemon_parser(commands)` | 127-137 | Adds `daemon start/stop/status` (`--timeout` on start and stop, `--config` on start only). |
-| `_storage_parser(commands)` | 140-143 | Adds `storage migrate`. |
-| `_checks_parser(commands)` | 146-151 | Adds `checks list --pack`. |
-| `_compare_parser(commands)` | 154-157 | Adds `compare` (two or more run IDs). |
-| `_report_parser(commands)` | 160-166 | Adds `report` (run IDs, `--format`, `--output`, `--overwrite`). |
-| `pagination(command)` | 169-171 | Adds `--limit` (default 50) and `--cursor` to a list command. |
-| `emit(data, json_output)` | 174-180 | Prints a result. With `--json`: one line wrapped as `{"schema_version":1,"ok":true,"data":...}`. Without: indented JSON. |
-| `_repo(options)` | 183-184 | Opens the database for the chosen `--data-dir` (or the default folder). |
-| `_config_validate` | 187-192 | `config validate`: loads a target or evaluator file to check it, saves nothing. With `--json` it returns `{"kind": ...}` in the standard wrapper; otherwise prints "Valid ... configuration." |
-| `_init` | 195-197 | `init`: creates the SQLite database. |
-| `_storage_migrate` | 200-201 | `storage migrate`: checks/upgrades the database layout. |
-| `_daemon_status` | 204-205 | `daemon status`: reports whether the daemon runs and is healthy. |
-| `_daemon_start` | 208-216 | `daemon start`: launches the daemon; prints the WSL warning on WSL. |
-| `_daemon_stop` | 219-222 | `daemon stop`: asks the daemon to finish and stop. |
-| `_require_wait_timeout(timeout)` | 225-229 | Rejects a `--timeout` that is not between 0 and 60 seconds. |
-| `_targets_add` | 232-237 | `targets add`: saves a new profile. The profile name must match the name in the file. |
-| `_targets_edit` | 240-244 | `targets edit`: replaces a profile's settings, keeping its ID. |
-| `_targets_remove` | 247-248 | `targets remove`: hides a profile (old runs still point at it). |
-| `_targets_show` | 251-252 | `targets show`: prints one profile. |
-| `_targets_list` | 255-256 | `targets list`: prints profiles, one page at a time. |
-| `_run_submit` | 259-265 | `runs submit`: loads the plan (a file or a built-in pack) and the evaluator, then queues the run. |
-| `_checks_list` | 268-270 | `checks list`: prints the checks in a built-in pack. |
-| `_runs_list` | 273-276 | `runs list`: prints runs, one page at a time, optionally for one profile. |
-| `_runs_show` | 279-280 | `runs show`: prints everything saved about one run. |
-| `_runs_cancel` | 283-284 | `runs cancel`: cancels a queued run now, or asks a running one to stop. |
-| `_runs_retry` | 287-289 | `runs retry`: queues a fresh copy of a failed, cancelled or interrupted run. |
-| `_runs_watch` | 292-293 | `runs watch`: follows a run live (see `watch`). |
-| `_findings_list` | 296-299 | `findings list`: prints a run's findings, one page at a time. |
-| `_findings_show` | 302-309 | `findings show`: prints one finding with its full context. Bad stored data becomes a clean `storage_corrupt` error. |
-| `_compare(repo, run_ids)` | 312-315 | Loads two or more runs and compares them. Rejects fewer than two. |
-| `_compare_command` | 318-319 | `compare`: wraps `_compare`. |
-| `_report` | 322-330 | `report`: renders one run, or a comparison of several, and writes the file. |
-| `dispatch(options, json_output)` | 333-336 | Runs the chosen handler and prints what it returns. |
-| `watch(repo, run_id, json_output)` | 339-351 | Every 0.25 s prints new events for a run; stops and prints the final state once the run ends. |
-| `main(argv)` | 354-376 | Entry point. Strips `--json`, parses, runs the command, and turns any `AppError` into a message and exit code. Ctrl+C exits 130. |
+| `ArgumentParser` | 29-31 | A copy of Python's argument parser that, on bad input, raises `AppError` (exit 2) with argparse's error message instead of printing usage and quitting. Keeps every error in one format. |
+| `parser()` | 34-55 | Builds the top-level parser (`--version`, `--data-dir`, `--json`), then calls one `_*_parser` helper per command group. |
+| `_config_parser(commands)` | 58-64 | Adds `config validate` (a file path and `--kind target|evaluator`). Each helper attaches the command's handler with `set_defaults(handler=...)`. |
+| `_init_parser(commands)` | 67-69 | Adds `init`. |
+| `_targets_parser(commands)` | 72-86 | Adds `targets add/edit/list/show/remove`. |
+| `_runs_parser(commands)` | 89-111 | Adds `runs submit/list/show/cancel/retry/watch`. `submit` takes a profile, either `--plan` or `--pack`, and `--evaluator`. |
+| `_findings_parser(commands)` | 114-123 | Adds `findings list/show`. |
+| `_daemon_parser(commands)` | 126-136 | Adds `daemon start/stop/status` (`--timeout` on start and stop, `--config` on start only). |
+| `_storage_parser(commands)` | 139-142 | Adds `storage migrate`. |
+| `_checks_parser(commands)` | 145-150 | Adds `checks list --pack`. |
+| `_compare_parser(commands)` | 153-156 | Adds `compare` (two or more run IDs). |
+| `_report_parser(commands)` | 159-165 | Adds `report` (run IDs, `--format`, `--output`, `--overwrite`). |
+| `pagination(command)` | 168-170 | Adds `--limit` (default 50) and `--cursor` to a list command. |
+| `emit(data, json_output)` | 173-179 | Prints a result. With `--json`: one line wrapped as `{"schema_version":1,"ok":true,"data":...}`. Without: indented JSON. |
+| `_repo(options)` | 182-183 | Opens the database for the chosen `--data-dir` (or the default folder). |
+| `_config_validate` | 186-191 | `config validate`: loads a target or evaluator file to check it, saves nothing. With `--json` it returns `{"kind": ...}` in the standard wrapper; otherwise prints "Valid ... configuration." |
+| `_init` | 194-196 | `init`: creates the SQLite database. |
+| `_storage_migrate` | 199-200 | `storage migrate`: checks/upgrades the database layout. |
+| `_daemon_status` | 203-204 | `daemon status`: reports whether the daemon runs and is healthy. |
+| `_daemon_start` | 207-215 | `daemon start`: launches the daemon; prints the WSL warning on WSL. |
+| `_daemon_stop` | 218-221 | `daemon stop`: asks the daemon to finish and stop. |
+| `_require_wait_timeout(timeout)` | 224-228 | Rejects a `--timeout` that is not between 0 and 60 seconds. |
+| `_targets_add` | 231-236 | `targets add`: saves a new profile. The profile name must match the name in the file. |
+| `_targets_edit` | 239-243 | `targets edit`: replaces a profile's settings, keeping its ID. |
+| `_targets_remove` | 246-247 | `targets remove`: hides a profile (old runs still point at it). |
+| `_targets_show` | 250-251 | `targets show`: prints one profile. |
+| `_targets_list` | 254-255 | `targets list`: prints profiles, one page at a time. |
+| `_run_submit` | 258-264 | `runs submit`: loads the plan (a file or a built-in pack) and the evaluator, then queues the run. |
+| `_checks_list` | 267-268 | `checks list`: prints the checks in a built-in pack without needing a store. |
+| `_runs_list` | 271-274 | `runs list`: prints runs, one page at a time, optionally for one profile. |
+| `_runs_show` | 277-278 | `runs show`: prints everything saved about one run. |
+| `_runs_cancel` | 281-282 | `runs cancel`: cancels a queued run now, or asks a running one to stop. |
+| `_runs_retry` | 285-287 | `runs retry`: queues a fresh copy of a failed, cancelled or interrupted run. |
+| `_runs_watch` | 290-291 | `runs watch`: follows a run live (see `watch`). |
+| `_findings_list` | 294-297 | `findings list`: prints a run's findings, one page at a time. |
+| `_findings_show` | 300-307 | `findings show`: prints one finding with its full context. Bad stored data becomes a clean `storage_corrupt` error. |
+| `_compare(repo, run_ids)` | 310-313 | Loads two or more runs and compares them. Rejects fewer than two. |
+| `_compare_command` | 316-317 | `compare`: wraps `_compare`. |
+| `_report` | 320-328 | `report`: renders one run, or a comparison of several, and writes the file. |
+| `dispatch(options)` | 331-334 | Runs the chosen handler and prints what it returns. |
+| `watch(repo, run_id, json_output)` | 337-349 | Every 0.25 s prints new events for a run; stops and prints the final state once the run ends. |
+| `_extract_json_flag(args)` | 352-358 | Extracts `--json` from anywhere before `--` so every command accepts it in any position. |
+| `main(argv)` | 361-384 | Entry point. Extracts `--json`, parses, runs the command, and turns any `AppError` into a message and exit code. Ctrl+C exits 130. |
 
 ---
 

@@ -10,13 +10,10 @@
 
 **Spec:** [Backend design](../specs/backend-design.md), [pipeline](../specs/evaluation-pipeline.md), [product](../product.md), [feature map](../features/README.md). [RAG design](../specs/rag-testing.md) is a later capability milestone, not implemented by this plan.
 
-Status: implementation started on `codex/cli-evaluator`. Tasks 1 through 5 are verified in
-the foundation evidence and
-the storage evidence, and
-the management evidence, and
-the daemon evidence, and
-the Groq component evidence. Tasks 6 through 12 remain pending.
-Task 4 verifies control and budget components, not queued execution or physical terminal closure.
+Status: completed on `main` (Tasks 1 through 12 implemented, covering M1 hosted Groq CLI,
+M2 local Ollama target integration, and legacy web runtime retirement). The task sections
+and checkboxes below are preserved as the historical implementation plan; see
+[status](../status.md) for current runtime state. M3 RAG testing is deferred to a separate plan.
 
 ## Global constraints
 
@@ -41,7 +38,7 @@ Task 4 verifies control and budget components, not queued execution or physical 
 
 ## Scope, deliverables, and transition
 
-**M1 (Tasks 1–10):** complete hosted evaluation product, including broad coverage and local charts.
+**M1 (Tasks 1 to 10):** complete hosted evaluation product, including broad coverage and local charts.
 **M2 (Task 11):** Ollama target integration with the same lifecycle/results.
 **Transition (Task 12):** remove obsolete runtime only after M1 acceptance and explicit disposition of local edits.
 **M3 (separate plan):** inspect RAGbot's actual API, then implement ingestion/retrieval/readiness, corpus isolation, actor-specific access checks, and cleanup under the RAG design. Do not create a speculative RAGbot connector here.
@@ -106,7 +103,7 @@ within the proposed 500,000-token reservation ceiling. This is not expected actu
 
 ### CLI and configuration contract
 
-Proposed commands, not currently runnable:
+Implemented CLI commands (historical plan baseline):
 
 ```text
 asclepius --data-dir <dir> init
@@ -614,7 +611,7 @@ and both platform suites precede the local commit. Live semantic accuracy remain
 **Files:** Create `backend/tests/cli/test_recovery.py`, `backend/tests/cli/test_run_control.py`;
 extend coordinator/daemon/services/storage/process.
 
-**Interfaces:** Uses Tasks 2–4/7 interfaces; no new run states or resume endpoint.
+**Interfaces:** Uses Tasks 2 to 4 and 7 interfaces; no new run states or resume endpoint.
 
 - [x] Write process tests that cancel queued work without calls; cancel active work stops
   new calls while saving bounded in-flight replies; stop drains active but leaves queued;

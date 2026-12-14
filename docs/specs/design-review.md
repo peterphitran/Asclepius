@@ -1,10 +1,9 @@
 # Feature design review
 
-Status: documentation review, not an implementation plan or verification result.
-The [draft implementation plan](../plans/2026-10-21-cli-evaluator.md) proposes concrete
-models, check definitions, budgets, outputs, and an execution order for review.
-The existing runtime remains the API prototype described in [status](../status.md).
-Proposed defaults are assistant recommendations awaiting review, not user decisions.
+Status: historical pre-implementation design review. The M1 (hosted Groq) and M2 (local
+Ollama) CLI runtime described in [implementation plan](../plans/2026-10-21-cli-evaluator.md)
+is now implemented on `main` and the legacy web API is retired; see [status](../status.md).
+RAG-specific recommendations below remain future M3 scope.
 
 ## Clarifications from agreed direction
 

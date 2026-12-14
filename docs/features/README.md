@@ -1,9 +1,10 @@
 # Feature map
 
 Behavior coverage for the project defined in [product scope](../product.md).
-The feature pages describe intended CLI actions and the evidence needed to verify them.
-Profiles, manual daemon control, and persisted run/finding inspection have implementations. Evaluation execution
-remains planned; use [implementation status](../status.md) for the tested boundaries.
+The feature pages describe CLI actions and the evidence needed to verify them.
+M1 (hosted Groq chat evaluation), M2 (local Ollama chat targets), history, comparisons, and
+local report exports are implemented on `main`. M3 (RAG ingestion and retrieval testing)
+remains deferred; use [implementation status](../status.md) for current boundaries.
 
 | Feature | User outcome |
 | --- | --- |

@@ -47,18 +47,18 @@ not identify a source folder or automatically start its target application.
 
 ## Intended workflow
 
-The following commands illustrate the agreed full interaction. Profile management and
-persisted inspection, manual daemon control, a built-in check pack, and four typed agent
-roles and persisted queued execution exist. Report export remains pending.
-See [development](development.md) for implemented syntax and limitations.
+The following commands illustrate the implemented CLI workflow. Profile management,
+persisted inspection, manual daemon control, the built-in check pack, four-agent queued
+execution, saved run comparisons, and JSON, Markdown, and HTML report exports are
+implemented. See [development](development.md) for full syntax and limitations.
 
 ```text
-asclepius targets add my-rag-app ...connection details...
+asclepius targets add groq-target --config examples/groq-target.toml
 asclepius daemon start
-asclepius runs submit my-rag-app
+asclepius runs submit groq-target --pack broad-chat-v1 --evaluator examples/groq-evaluator.toml
 asclepius runs list
 asclepius runs watch <run-id>
-asclepius report <run-id> --html
+asclepius report <run-id> --format html --output report.html
 asclepius daemon stop
 ```
 

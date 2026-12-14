@@ -1,9 +1,9 @@
 # Backend design
 
-Status: implementation design for the personal CLI. Manual control and local management
-exist; evaluation runtime integration remains incomplete. See [current status](../status.md).
-Product choices come from [product scope](../product.md). Technical defaults below are
-proposed implementation choices, not claims about the current API.
+Status: implementation design for the local CLI. M1 (hosted Groq) and M2 (local Ollama)
+runtime execution, SQLite persistence, comparisons, and report exports are implemented on
+`main`, and the legacy web API has been retired. M3 RAG extensions remain future scope.
+See [current status](../status.md). Product choices come from [product scope](../product.md).
 
 ## Runtime boundary
 
