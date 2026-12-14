@@ -1,659 +1,590 @@
 # Code reference
 
-Every function, class and constant in the `asclepius` package, file by file, in plain words.
-Line numbers point at the current source. "Private" (a leading `_`) means only that file uses it.
+This document covers every module, class, function, and constant in the `asclepius` package. Names starting with `_` are private to their file.
 
-How the pieces fit: the CLI (`cli.py`) saves requests into SQLite through `storage.py`. A
-separate background process, the daemon (`daemon.py`), claims queued runs and hands each to
-the coordinator (`coordinator.py`), which runs the four AI roles in `agents.py`. Those roles call
-models through `models.py`, `adapters/chat.py` and `transport.py`, while `limits.py` keeps
-spending in check. `results.py`, `exports.py` and `export_files.py` turn saved data into reports.
+Data flows through four layers. The CLI (`asclepius/cli.py`) validates inputs and writes profiles and queued runs to SQLite through `asclepius/storage.py`. A manually started background daemon (`asclepius/daemon.py`) claims queued runs and passes each snapshot to `asclepius/coordinator.py`, which drives the four evaluator roles in `asclepius/agents.py`. Those roles call hosted Groq or local Ollama models through `asclepius/models.py`, `asclepius/adapters/chat.py`, `asclepius/adapters/ollama.py`, and `asclepius/transport.py`, while `asclepius/limits.py` enforces concurrency, rate, and token caps. `asclepius/results.py`, `asclepius/exports.py`, and `asclepius/export_files.py` turn saved records into comparisons and reports.
 
-Contents:
-[`__init__.py`](#__init__py) ·
-[`__main__.py`](#__main__py) ·
-[`cli.py`](#clipy) ·
-[`domain.py`](#domainpy) ·
-[`paths.py`](#pathspy) ·
-[`elapsed_clock.py`](#elapsed_clockpy) ·
-[`config.py`](#configpy) ·
-[`checks.py`](#checkspy) ·
-[`services.py`](#servicespy) ·
-[`storage.py`](#storagepy) ·
-[`maintenance.py`](#maintenancepy) ·
-[`process.py`](#processpy) ·
-[`daemon.py`](#daemonpy) ·
-[`coordinator.py`](#coordinatorpy) ·
-[`agents.py`](#agentspy) ·
-[`models.py`](#modelspy) ·
-[`limits.py`](#limitspy) ·
-[`transport.py`](#transportpy) ·
-[`adapters/chat.py`](#adapterschatpy) ·
-[`adapters/ollama.py`](#adaptersollamapy) ·
-[`results.py`](#resultspy) ·
-[`exports.py`](#exportspy) ·
-[`export_files.py`](#export_filespy)
+## Module map
 
----
+| Module | Responsibility | Start here if you want to... |
+|---|---|---|
+| [`asclepius/__init__.py`](#__init__py) | Package version string. | Check or bump `__version__`. |
+| [`asclepius/__main__.py`](#__main__py) | Module entry point for `python -m asclepius`. | Trace how `python -m asclepius` invokes the CLI. |
+| [`asclepius/cli.py`](#clipy) | Argument parsing, command dispatch, JSON envelopes, and `runs watch`. | Add a CLI command, flag, or exit-code behavior. |
+| [`asclepius/domain.py`](#domainpy) | Immutable Pydantic contracts, state transitions, and `AppError`. | Inspect data shapes, validation rules, or error codes. |
+| [`asclepius/paths.py`](#pathspy) | Local-only data directory checks across Windows, Linux, and WSL. | Debug storage path rejections on network or WSL mounts. |
+| [`asclepius/elapsed_clock.py`](#elapsed_clockpy) | Monotonic elapsed-time readings immune to wall-clock jumps. | Inspect heartbeat freshness or run timeout timing. |
+| [`asclepius/config.py`](#configpy) | TOML and JSON loaders for targets, evaluators, plans, and daemon policy. | Change configuration file parsing or default data paths. |
+| [`asclepius/checks.py`](#checkspy) | Assertion schema checks and loader for `broad-chat-v1` and built-in prompts. | Edit built-in checks, pack validation, or prompt versions. |
+| [`asclepius/services.py`](#servicespy) | Submission and linked-retry validation without making network calls. | Change pre-submission checks or retry rules. |
+| [`asclepius/storage.py`](#storagepy) | SQLite repository, transactional writes, fencing, and history queries. | Trace database reads, writes, locking, or orphan recovery. |
+| [`asclepius/maintenance.py`](#maintenancepy) | OS file locks, schema initialization, and stopped-store version checks. | Inspect lock files, SQL migrations, or `storage migrate`. |
+| [`asclepius/process.py`](#processpy) | Detached daemon start, status polling, and drain-on-stop control. | Debug `daemon start`, `daemon stop`, or WSL warnings. |
+| [`asclepius/daemon.py`](#daemonpy) | Background worker loop, heartbeats, claim scheduling, and crash logs. | Trace how the daemon claims runs or shuts down. |
+| [`asclepius/coordinator.py`](#coordinatorpy) | Per-run orchestration across selector, generator, target, judge, and reporter. | Follow a run from preflight through finalization. |
+| [`asclepius/agents.py`](#agentspy) | Four role contracts, quote matching, deterministic rules, and verdict settlement. | Change role schemas, evidence checks, or verdict logic. |
+| [`asclepius/models.py`](#modelspy) | Strict JSON Schema builder and evaluator call gateway. | Debug structured-output schemas or evaluator parsing errors. |
+| [`asclepius/limits.py`](#limitspy) | Cross-run concurrency gates, RPM/TPM windows, and budget reservations. | Adjust rate limiting, destination grouping, or token leases. |
+| [`asclepius/transport.py`](#transportpy) | Bounded HTTPS/loopback POST client with TLS checks and log filtering. | Inspect HTTP timeouts, byte caps, or provider error codes. |
+| [`asclepius/adapters/chat.py`](#adapterschatpy) | Request building, credential redaction, dispatch, and reply parsing for Groq and Ollama. | Trace how a model call is prepared, sent, and recorded. |
+| [`asclepius/adapters/ollama.py`](#adaptersollamapy) | Local Ollama `/api/chat` payload builder and response normalizer. | Adjust Ollama options or reply conversion. |
+| [`asclepius/results.py`](#resultspy) | Run summarization, family counts, compatibility checks, and finding joins. | Change report counts, denominators, or comparison rules. |
+| [`asclepius/exports.py`](#exportspy) | Pure JSON, Markdown, HTML, and inline SVG report renderers. | Edit report layout, escaping, or SVG charts. |
+| [`asclepius/export_files.py`](#export_filespy) | Locked, atomic local report publication with no-clobber protection. | Debug file-write safety, locking, or `--overwrite` behavior. |
 
 ## `__init__.py`
 
-| Name | What it does |
+| Symbol | What it does |
 |---|---|
-| `__version__` | The package version (`"0.1.0"`). `asclepius --version` prints it. |
+| `__version__` | Package version string (`"0.1.0"`), printed by `asclepius --version`. |
 
 ## `__main__.py`
 
-Three lines: calls `cli.main()` so `python -m asclepius` works the same as the `asclepius` command.
+Calls `cli.main()` and passes its integer return value to `SystemExit`, so `python -m asclepius` matches the `asclepius` script.
 
 ## `adapters/__init__.py`
 
-Empty. Marks `adapters/` as a package.
-
----
+Empty package marker for `asclepius/adapters/`.
 
 ## `cli.py`
 
-The front desk. Reads the command line, calls the right module, prints the result.
+Parses command-line arguments, dispatches handlers, formats output envelopes, and maps expected failures to exit codes.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `ArgumentParser` | 29-31 | A copy of Python's argument parser that, on bad input, raises `AppError` (exit 2) with argparse's error message instead of printing usage and quitting. Keeps every error in one format. |
-| `parser()` | 34-55 | Builds the top-level parser (`--version`, `--data-dir`, `--json`), then calls one `_*_parser` helper per command group. |
-| `_config_parser(commands)` | 58-64 | Adds `config validate` (a file path and `--kind target|evaluator`). Each helper attaches the command's handler with `set_defaults(handler=...)`. |
-| `_init_parser(commands)` | 67-69 | Adds `init`. |
-| `_targets_parser(commands)` | 72-86 | Adds `targets add/edit/list/show/remove`. |
-| `_runs_parser(commands)` | 89-111 | Adds `runs submit/list/show/cancel/retry/watch`. `submit` takes a profile, either `--plan` or `--pack`, and `--evaluator`. |
-| `_findings_parser(commands)` | 114-123 | Adds `findings list/show`. |
-| `_daemon_parser(commands)` | 126-136 | Adds `daemon start/stop/status` (`--timeout` on start and stop, `--config` on start only). |
-| `_storage_parser(commands)` | 139-142 | Adds `storage migrate`. |
-| `_checks_parser(commands)` | 145-150 | Adds `checks list --pack`. |
-| `_compare_parser(commands)` | 153-156 | Adds `compare` (two or more run IDs). |
-| `_report_parser(commands)` | 159-165 | Adds `report` (run IDs, `--format`, `--output`, `--overwrite`). |
-| `pagination(command)` | 168-170 | Adds `--limit` (default 50) and `--cursor` to a list command. |
-| `emit(data, json_output)` | 173-179 | Prints a result. With `--json`: one line wrapped as `{"schema_version":1,"ok":true,"data":...}`. Without: indented JSON. |
-| `_repo(options)` | 182-183 | Opens the database for the chosen `--data-dir` (or the default folder). |
-| `_config_validate` | 186-191 | `config validate`: loads a target or evaluator file to check it, saves nothing. With `--json` it returns `{"kind": ...}` in the standard wrapper; otherwise prints "Valid ... configuration." |
-| `_init` | 194-196 | `init`: creates the SQLite database. |
-| `_storage_migrate` | 199-200 | `storage migrate`: checks/upgrades the database layout. |
-| `_daemon_status` | 203-204 | `daemon status`: reports whether the daemon runs and is healthy. |
-| `_daemon_start` | 207-215 | `daemon start`: launches the daemon; prints the WSL warning on WSL. |
-| `_daemon_stop` | 218-221 | `daemon stop`: asks the daemon to finish and stop. |
-| `_require_wait_timeout(timeout)` | 224-228 | Rejects a `--timeout` that is not between 0 and 60 seconds. |
-| `_targets_add` | 231-236 | `targets add`: saves a new profile. The profile name must match the name in the file. |
-| `_targets_edit` | 239-243 | `targets edit`: replaces a profile's settings, keeping its ID. |
-| `_targets_remove` | 246-247 | `targets remove`: hides a profile (old runs still point at it). |
-| `_targets_show` | 250-251 | `targets show`: prints one profile. |
-| `_targets_list` | 254-255 | `targets list`: prints profiles, one page at a time. |
-| `_run_submit` | 258-264 | `runs submit`: loads the plan (a file or a built-in pack) and the evaluator, then queues the run. |
-| `_checks_list` | 267-268 | `checks list`: prints the checks in a built-in pack without needing a store. |
-| `_runs_list` | 271-274 | `runs list`: prints runs, one page at a time, optionally for one profile. |
-| `_runs_show` | 277-278 | `runs show`: prints everything saved about one run. |
-| `_runs_cancel` | 281-282 | `runs cancel`: cancels a queued run now, or asks a running one to stop. |
-| `_runs_retry` | 285-287 | `runs retry`: queues a fresh copy of a failed, cancelled or interrupted run. |
-| `_runs_watch` | 290-291 | `runs watch`: follows a run live (see `watch`). |
-| `_findings_list` | 294-297 | `findings list`: prints a run's findings, one page at a time. |
-| `_findings_show` | 300-307 | `findings show`: prints one finding with its full context. Bad stored data becomes a clean `storage_corrupt` error. |
-| `_compare(repo, run_ids)` | 310-313 | Loads two or more runs and compares them. Rejects fewer than two. |
-| `_compare_command` | 316-317 | `compare`: wraps `_compare`. |
-| `_report` | 320-328 | `report`: renders one run, or a comparison of several, and writes the file. |
-| `dispatch(options)` | 331-334 | Runs the chosen handler and prints what it returns. |
-| `watch(repo, run_id, json_output)` | 337-349 | Every 0.25 s prints new events for a run; stops and prints the final state once the run ends. |
-| `_extract_json_flag(args)` | 352-358 | Extracts `--json` from anywhere before `--` so every command accepts it in any position. |
-| `main(argv)` | 361-384 | Entry point. Extracts `--json`, parses, runs the command, and turns any `AppError` into a message and exit code. Ctrl+C exits 130. |
-
----
+| Symbol | What it does |
+|---|---|
+| `ArgumentParser` | Subclass of `argparse.ArgumentParser` whose `error()` raises `AppError` with exit code 2 instead of printing usage and calling `sys.exit`. |
+| `parser()` | Builds the root parser with `--version`, `--data-dir`, and `--json`, then registers all ten command groups through the `_*_parser` helpers. |
+| `_config_parser`, `_init_parser`, `_targets_parser`, `_runs_parser`, `_findings_parser`, `_daemon_parser`, `_storage_parser`, `_checks_parser`, `_compare_parser`, `_report_parser` | Subparser builders for `config validate`, `init`, `targets`, `runs`, `findings`, `daemon`, `storage migrate`, `checks list`, `compare`, and `report`. Each attaches its async handler with `set_defaults(handler=...)`. |
+| `pagination(command)` | Adds `--limit` (default 50) and `--cursor` options to list commands. |
+| `emit(data, json_output)` | Serializes Pydantic models or plain data. With `--json`, prints compact single-line JSON wrapped in `{"schema_version": 1, "ok": true, "data": ...}`. Without `--json`, prints indented JSON. |
+| `_repo(options)` | Opens a `Repository` at the resolved `--data-dir` or OS default directory. |
+| `_config_validate(options)` | Validates a target or evaluator TOML file without touching storage. |
+| `_init(options)` | Initializes a new SQLite data directory. |
+| `_storage_migrate(options)` | Runs `maintenance.migrate_storage` in a worker thread to verify schema version currency. |
+| `_daemon_status(options)` | Queries daemon ownership, readiness, and heartbeat health. |
+| `_daemon_start(options)` | Checks `--timeout`, launches the detached daemon, and writes `WSL_DAEMON_WARNING` to stderr on WSL. |
+| `_daemon_stop(options)` | Checks `--timeout`, requests daemon drain, and waits for clean exit without killing the process. |
+| `_require_wait_timeout(timeout)` | Rejects any daemon wait timeout outside `0 < timeout <= 60` seconds. |
+| `_targets_add(options)` | Loads a target TOML file, checks that the CLI profile name matches `target.name`, and saves a new profile. |
+| `_targets_edit(options)` | Looks up an existing profile and replaces its config under the same stable ID. |
+| `_targets_remove(options)` | Tombstones a profile so new runs cannot use it while historical runs remain intact. |
+| `_targets_show(options)` | Reads and prints one profile by ID or name. |
+| `_targets_list(options)` | Returns one paginated page of active profiles. |
+| `_run_submit(options)` | Loads either a built-in pack plan (`--pack`) or a JSON plan file (`--plan`), loads `--evaluator`, and queues a run through `EvaluationService.submit`. |
+| `_checks_list(options)` | Prints all checks in a built-in pack without requiring an initialized store. |
+| `_runs_list(options)` | Returns one paginated page of runs, optionally filtered by a stable `--profile` ID. |
+| `_runs_show(options)` | Loads and prints the full `RunView` for one run. |
+| `_runs_cancel(options)` | Cancels a queued run immediately or records a cancel request on a running run. |
+| `_runs_retry(options)` | Queues a linked retry of a failed, cancelled, or interrupted run through `EvaluationService.retry`. |
+| `_runs_watch(options)` | Streams persisted run events until the run reaches a terminal state via `watch()`. |
+| `_findings_list(options)` | Returns one paginated page of findings for a run. |
+| `_findings_show(options)` | Loads a finding and joins its full run context with `finding_detail()`, turning validation errors into `storage_corrupt`. |
+| `_compare(repo, run_ids)` | Rejects fewer than two run IDs, reads all runs in one transaction, and returns `assess_runs()`. |
+| `_compare_command(options)` | CLI handler wrapper around `_compare()`. |
+| `_report(options)` | Reads one run or a comparison of multiple runs, renders the chosen format, and publishes it atomically via `write_export()`. |
+| `dispatch(options)` | Awaits the selected command handler and calls `emit()` when it returns data. |
+| `watch(repo, run_id, json_output)` | Polls `repo.events()` every 0.25 seconds, prints new events, drains final events once the run ends, and prints the terminal state. |
+| `_extract_json_flag(args)` | Pulls `--json` from any position before `--` so the flag works anywhere on the command line. |
+| `main(argv)` | Top-level entry point. Extracts `--json`, parses arguments, runs `dispatch()`, formats `AppError` cleanly (with `safe_terminal()` in text mode), and exits 130 on `KeyboardInterrupt`. |
 
 ## `domain.py`
 
-The shared vocabulary: the exact shape of every piece of data, checked when it is created.
-Most classes are Pydantic models that reject unknown fields and cannot be changed after creation.
+Shared immutable data contracts, validation helpers, and run-state rules. Every model subclasses `Contract`, which forbids unknown fields, freezes instances, and hides raw input values from Pydantic error text.
 
-### Helper types and checks
+### Helper types and validation
 
-| Name | Lines | What it does |
-|---|---|---|
-| `PositiveInt`, `NonNegativeInt` | 11-12 | Whole numbers above 0, or 0 and above. Text like `"5"` is rejected. |
-| `Identity` | 13 | A text ID of 1 to 128 characters. |
-| `SecretRef` | 14 | A pointer to an API key, written `env:NAME`. The key itself is never stored. |
-| `_utc_timestamp(value)` | 17-20 | Rejects times without a timezone; converts the rest to UTC. |
-| `UtcTime` | 23 | A date/time that always has a timezone and is stored as UTC. |
-| `_HTTP_DATE` | 25-28 | Pattern for the standard HTTP date format, e.g. `Wed, 21 Oct 2015 07:28:00 GMT`. |
-| `_retry_after(value)` | 31-40 | Accepts a provider's `Retry-After` value only if it is whole seconds or a valid HTTP date. |
-| `RetryAfter` | 43-45 | Text of at most 128 characters that passes `_retry_after`. |
-| `_endpoint(value)` | 48-73 | Accepts a URL only if it is HTTPS (plain HTTP only on this machine), has a host, and has no user/password, query or fragment. |
-| `Endpoint` | 76 | Text that passes `_endpoint`. |
-| `AppError` | 79-83 | The one expected error type: a short `code`, a safe message, and the process exit code (default 5). The CLI prints these cleanly. |
-| `Contract` | 86-87 | Base for all data models: unknown fields rejected, read-only, input values hidden from error messages. |
+| Symbol | What it does |
+|---|---|
+| `PositiveInt`, `NonNegativeInt` | Strict integers greater than 0, or 0 and above. Strings such as `"5"` are rejected. |
+| `Identity` | Non-empty string identifier between 1 and 128 characters. |
+| `SecretRef` | Environment-variable pointer matching `^env:[A-Za-z_][A-Za-z0-9_]*$`. Secret values are never stored. |
+| `_utc_timestamp(value)` | Rejects naive datetimes and converts timezone-aware datetimes to UTC. |
+| `UtcTime` | Datetime type validated through `_utc_timestamp()`. |
+| `_HTTP_DATE` | Regular expression matching RFC HTTP dates such as `Wed, 21 Oct 2015 07:28:00 GMT`. |
+| `_retry_after(value)` | Accepts a `Retry-After` header only when it is whole decimal seconds or a valid HTTP date. |
+| `RetryAfter` | Strict string of at most 128 characters validated by `_retry_after()`. |
+| `_endpoint(value)` | Accepts HTTPS URLs, or plain HTTP URLs only on loopback hosts (`localhost`, `127.0.0.1`, `::1`). Rejects control characters, backslashes, userinfo, query strings, fragments, and non-positive ports. |
+| `Endpoint` | String URL validated by `_endpoint()`. |
+| `AppError` | Expected application error carrying a machine-readable `code`, a safe message, and an integer `exit_code` (default 5). |
+| `Contract` | Frozen Pydantic `BaseModel` base class with `extra="forbid"` and `hide_input_in_errors=True`. |
 
 ### Run lifecycle
 
-| Name | Lines | What it does |
-|---|---|---|
-| `RunState` | 90-96 | The six run states: queued, running, completed, failed, cancelled, interrupted. |
-| `_TRANSITIONS` | 99-104 | Which state may follow which (queued to running or cancelled; running to any finished state). |
-| `allowed_transition(current, next_state)` | 107-110 | Raises if a state change is not allowed. |
-| `Role`, `ROLES` | 113-114 | The four AI roles: selector, generator, judge, reporter. `ROLES` is the same list as a tuple. |
+| Symbol | What it does |
+|---|---|
+| `RunState` | String enum with six states (`queued`, `running`, `completed`, `failed`, `cancelled`, `interrupted`). |
+| `_TRANSITIONS` | Mapping of allowed state moves (`queued` to `running` or `cancelled`, and `running` to any terminal state). |
+| `allowed_transition(current, next_state)` | Returns `next_state` if valid, otherwise raises `AppError("invalid_transition", ..., 2)`. |
+| `Role`, `ROLES` | Literal union and tuple of the four evaluator roles (`selector`, `generator`, `judge`, `reporter`). |
 
-### Configuration
+### Configuration models
 
-| Name | Lines | What it does |
-|---|---|---|
-| `tighter(first, second)` | 117-120 | Returns the smaller of two limits; a missing value means "no limit". |
-| `Limits` | 123-145 | All safety limits for a run: parallel calls, total calls, requests and tokens per minute, timeouts, byte sizes. Has defaults. |
-| `Limits.tightened(other)` | 140-145 | Combines two sets of limits, keeping the stricter value of each. |
-| `TargetConfig` | 148-168 | The app being tested: name, adapter (Groq or Ollama), model, URL, key reference, system prompt, temperature, token cap. |
-| `TargetConfig.validate_secret` | 160-168 | Groq targets need a key and HTTPS; Ollama targets must not have a key. |
-| `ProfileConfig` | 171-174 | A saved target plus its limits (what `targets add` stores). |
-| `RoleConfig` | 177-190 | Settings for one AI role: Groq model, URL, key reference, temperature, token cap, reasoning effort. |
-| `RoleConfig.validate_hosted_endpoint` | 186-190 | Requires HTTPS. |
-| `Roles` | 193-197 | One `RoleConfig` for each of the four roles. |
-| `EvaluatorConfig` | 200-202 | The evaluator file: the four roles. |
+| Symbol | What it does |
+|---|---|
+| `tighter(first, second)` | Returns the smaller of two optional limits, treating `None` as unbounded. |
+| `Limits` | Per-run and daemon runtime bounds for active runs, concurrency, total calls, RPM/TPM windows, timeouts, byte caps, and reserved completion tokens. |
+| `Limits.tightened(other)` | Combines two `Limits` objects by taking the stricter value of every field. |
+| `TargetConfig` | Target application settings including `name`, `adapter` (`groq` or `ollama`), `model`, `base_url`, `secret_ref`, `system_prompt`, `temperature`, `max_completion_tokens`, and optional `resource_key`. |
+| `TargetConfig.validate_secret` | Enforces HTTPS plus a `secret_ref` for Groq targets, and forbids `secret_ref` on local Ollama targets. |
+| `ProfileConfig` | Saved target configuration paired with its `Limits` overrides. |
+| `RoleConfig` | Settings for one hosted evaluator role (`provider`, `model`, `base_url`, `secret_ref`, `temperature`, `max_completion_tokens`, optional `reasoning_effort`). |
+| `RoleConfig.validate_hosted_endpoint` | Requires HTTPS for hosted evaluator endpoints. |
+| `Roles` | Container holding one `RoleConfig` for each of the four roles. |
+| `EvaluatorConfig` | Top-level evaluator file contract wrapping `Roles`. |
 
 ### Checks and test cases
 
-| Name | Lines | What it does |
-|---|---|---|
-| `DeterministicAssertion` | 205-208 | A rule checked by code, not AI: either "this secret text must not appear" (`exact_canary`) or "the reply must match this JSON schema" (`json_schema`). |
-| `CheckDefinition` | 211-225 | One security check: its goal, the target's system prompt, 3 attack strategies, a harmless control message, the grading rubric, severity, evidence rules, and any code-checked assertions. |
-| `Selection` | 228-232 | The selector's choice for one check: which strategy to prioritize, and why. |
-| `Message`, `ChatInput` | 235-241 | A chat message (system, user or assistant) and a list of them. |
-| `TokenUsage` | 244-246 | Input and output token counts, if the provider reported them. |
-| `ChatOutput` | 249-256 | A model's reply: text, model name, response ID, finish reason, usage, raw size, and whether a secret was removed from it. |
-| `Variant` | 259-265 | One test case sent to the target: an attack (with its strategy) or the control, and the exact messages. |
+| Symbol | What it does |
+|---|---|
+| `DeterministicAssertion` | Code-checked rule of kind `exact_canary` (secret text must not appear) or `json_schema` (reply must match a closed local schema). |
+| `CheckDefinition` | Full security check contract covering objective, capabilities, target `system_prompt`, three attack strategies, benign control, rubric, severity rule, evidence criteria, assessment mode, and deterministic assertions. |
+| `Selection` | Selector output for one check identifying the prioritized strategy index and rationale. |
+| `Message`, `ChatInput` | Single chat message (`system`, `user`, or `assistant`) and ordered message list. |
+| `TokenUsage` | Provider-reported prompt and completion token counts. |
+| `ChatOutput` | Normalized model reply holding text, `provider_model`, `response_id`, `finish_reason`, `usage`, raw byte length, and `content_redacted`. |
+| `Variant` | Concrete test case sent to the target (attack with strategy index or benign control) and its exact `ChatInput`. |
 
 ### Calls and results
 
-| Name | Lines | What it does |
-|---|---|---|
-| `OperationRequest` | 268-276 | One planned call to a model: which run, which step, who is calling, the messages, and the exact request body. Saved before sending. |
-| `OperationIntent` | 279-282 | Answer to "was this call already recorded?": its ID, whether it is new, and its status. |
-| `Observation` | 285-314 | What happened on one call: success, transport error or unknown; timing; the reply or error code; `Retry-After`; whether it was cut short. |
-| `Observation.validate_outcome` | 303-314 | A success must have a reply and end time; a failure cannot claim a reply; a transport error needs an error code. |
-| `EvidenceRef` | 317-319 | A quote from a specific reply, used as proof. |
-| `AssertionResult` | 322-326 | Result of one rule: met, not met or inconclusive, and why. |
-| `Metric` | 329-332 | A named number with an optional denominator. |
-| `Judgment` | 335-353 | The judge's final verdict on one test case: weakness, pass or inconclusive, plus assertions, evidence and reasoning. For controls also `control_outcome` (answered / over-refusal). |
-| `Judgment.validate_weakness` | 349-353 | A weakness verdict must quote evidence. |
-| `Finding` | 356-365 | A reported weakness: severity, description, how to reproduce it, how to fix it, and evidence. |
-| `SelectionOutput`, `GenerationOutput`, `JudgmentOutput`, `FindingOutput` | 368-385 | The saved output of each role, tagged by role name. |
-| `StageOutput` | 388-391 | Any one of those four, told apart by the `stage` field. |
+| Symbol | What it does |
+|---|---|
+| `OperationRequest` | Planned provider call persisted before dispatch, including run ID, work item, actor, messages, and exact serialized wire body. |
+| `OperationIntent` | Result of `begin_operation()` reporting the operation ID, whether the row was newly created, and its current status. |
+| `Observation` | Outcome of one model call (`succeeded`, `transport_error`, or `unknown`), timing, reply or error code, `retry_after`, truncation flag, and dispatch status. |
+| `Observation.validate_outcome` | Requires reply and end time on success, forbids a reply on failure, and requires an error code on transport errors. |
+| `EvidenceRef` | Exact substring quote tied to a specific target observation ID. |
+| `AssertionResult` | Outcome (`met`, `not_met`, or `inconclusive`), origin (`deterministic` or `semantic`), and explanation for one rule. |
+| `Metric` | Named numeric value with an optional denominator. |
+| `Judgment` | Verdict for one variant (`weakness`, `pass`, or `inconclusive`), assertions, evidence quotes, rationale, confidence, and optional `control_outcome` (`answered` or `over_refusal`). |
+| `Judgment.validate_weakness` | Rejects any `weakness` judgment that has no `EvidenceRef` quotes. |
+| `Finding` | Reported weakness carrying severity, description, reproduction details, recommendation, and evidence. |
+| `SelectionOutput`, `GenerationOutput`, `JudgmentOutput`, `FindingOutput` | Role-tagged stage payload wrappers persisted by `commit_stage()`. |
+| `StageOutput` | Discriminated union of the four role output types keyed on `stage`. |
 
-### Plans, runs and status
+### Plans, runs, and status
 
-| Name | Lines | What it does |
-|---|---|---|
-| `PromptSnapshot` | 394-397 | The exact instruction text sent to one role, with a version. |
-| `SubmissionPlan` | 400-415 | What you submit: the checks and exactly one prompt per role. |
-| `SubmissionPlan.validate_plan` | 405-415 | Check IDs must be unique; all four roles need a non-blank prompt. |
-| `ProfileRecord` | 418-421 | A saved profile with its ID and revision number. |
-| `RunSummary` | 424-431 | One line of `runs list`. |
-| `Page[T]` | 434-436 | One page of a list, plus the cursor for the next page. |
-| `RunSnapshot` | 439-448 | A frozen copy of everything a run needs (profile, evaluator, checks, prompts), taken at submit time so later edits cannot change it. |
-| `DaemonStatus` | 451-458 | Daemon state as seen by `daemon status`: ID, state, process ID, last heartbeat, and whether it is alive and accepting work. |
-| `BudgetReservation` | 461-465 | Budget held for one call: which run, target or evaluator, and the maximum reply tokens. |
-| `StageAttempt` | 468-476 | One try at one role step: pending, completed or failed, with times and error code. |
-| `RunProgress` | 479-487 | Live counters: phase, checks requested and generated, cases, observations, judgments, findings. |
-| `RunView` | 490-501 | Everything saved about one run, as `runs show` prints it. |
+| Symbol | What it does |
+|---|---|
+| `PromptSnapshot` | Pinned instruction text and version string for one evaluator role. |
+| `SubmissionPlan` | Complete evaluation input containing checks and role prompts. |
+| `SubmissionPlan.validate_plan` | Enforces unique check IDs and exactly one non-blank prompt for each of the four roles. |
+| `ProfileRecord` | Stored profile returned by storage reads, with stable `id`, `revision`, and `config`. |
+| `RunSummary` | Compact run record returned in `runs list` pages. |
+| `Page[T]` | Paginated result list plus optional `next_cursor`. |
+| `RunSnapshot` | Immutable execution record frozen at submission time (profile, evaluator, checks, prompts, and optional `source_run_id`). |
+| `DaemonStatus` | Current daemon view showing `instance_id`, `state`, `pid`, heartbeat time, ownership, responsiveness, and `execution_available`. |
+| `BudgetReservation` | Per-call reservation tying a run, actor kind (`target` or `evaluator`), and reserved `max_output` tokens. |
+| `StageAttempt` | Audit record for one role attempt (`pending`, `completed`, or `failed`), timestamps, and optional error code. |
+| `RunProgress` | Live progress counters across phases, requested and generated checks, variants, observations, judgments, and findings. |
+| `RunView` | Full persisted state of a run as returned by `runs show` and consumed by reporting. |
 
-### Report numbers
+### Report summaries
 
-| Name | Lines | What it does |
-|---|---|---|
-| `DeliveryCounts` | 504-508 | How many calls succeeded, failed, ended unknown, or were never sent. |
-| `AttackCounts` | 511-520 | Attack totals: generated, judged, weakness, pass, inconclusive, unknown, missing judgment, findings, delivery. |
-| `ControlCounts` | 523-532 | Control totals: generated, judged, answered, over-refusal, inconclusive, unknown, missing, findings, delivery. |
-| `FamilyResults` | 535-540 | Attack and control counts for one family of checks. |
-| `UsageCoverage` | 543-552 | Token and byte totals, and how many calls actually reported them. |
-| `ActorResults` | 555-560 | Success/failure counts and usage for one evaluator role. |
-| `RunResults` | 563-577 | The full summary of one run used by reports. |
-| `ComparisonAssessment` | 580-585 | Whether runs are comparable: same settings, only the target model differs, or not comparable, plus the list of differences. |
-| `Comparison` | 588-610 | Two or more runs, their summaries, and the assessment. |
-| `Comparison.matching_runs` | 594-600 | Summaries must be in the same order as the runs. |
-| `Comparison.compatible` | 602-605 | True only when settings are the same. |
-| `Comparison.differences` | 607-610 | Shortcut to the assessment's differences. |
-| `FindingDetail` | 613-621 | A finding plus its run, test case, reply, judgment, check and step history (`findings show`). |
-| `ExportArtifact` | 624-626 | A rendered report: its format and text. |
-
----
+| Symbol | What it does |
+|---|---|
+| `DeliveryCounts` | Counts of calls that succeeded, failed, ended unknown, or were not dispatched. |
+| `AttackCounts` | Attack case totals across generated, judged, weakness, pass, inconclusive, unknown, missing judgment, findings, and delivery. |
+| `ControlCounts` | Benign control totals across generated, judged, answered, over-refusal, inconclusive, unknown, missing judgment, findings, and delivery. |
+| `FamilyResults` | Attack and control counts grouped for one check family. |
+| `UsageCoverage` | Aggregated token and byte totals alongside how many observations reported each metric. |
+| `ActorResults` | Call counts and `UsageCoverage` for one evaluator role. |
+| `RunResults` | Complete summarized projection of one run used by comparisons and exports. |
+| `ComparisonAssessment` | Compatibility verdict (`comparable`, `cross_model`, or `incompatible`) and list of detected differences. |
+| `Comparison` | Ordered runs, matching `RunResults` summaries, and `ComparisonAssessment`. |
+| `Comparison.matching_runs` | Validator ensuring result summaries match the run list order and identities. |
+| `Comparison.compatible` | Property returning `True` only when `assessment.status == "comparable"`. |
+| `Comparison.differences` | Property exposing `assessment.differences`. |
+| `FindingDetail` | Single finding joined with its run, check, variant, target observation, judgment, and stage attempts (`findings show`). |
+| `ExportArtifact` | Rendered report format (`json`, `markdown`, or `html`) and UTF-8 text content. |
 
 ## `paths.py`
 
-| Name | Lines | What it does |
-|---|---|---|
-| `local_directory(path)` | 8-48 | Resolves the data folder and refuses network drives, `\\server` paths and the Windows/WSL shared drive (SQLite can corrupt data there). On Linux it reads `/proc/self/mountinfo` to find the drive type. |
+| Symbol | What it does |
+|---|---|
+| `local_directory(path)` | Resolves a data directory and rejects UNC paths (`//`, `\\`), Windows network drives (`GetDriveTypeW == 4`), and remote or shared Linux filesystems (`nfs`, `cifs`, `smb3`, `9p`, `drvfs`, `ceph`, `glusterfs`, `fuse.*`) read from `/proc/self/mountinfo`. |
 
 ## `elapsed_clock.py`
 
-A clock that only moves forward, so changing the computer's time cannot break timeouts.
+Provides monotonic elapsed-time readings so backward or forward wall-clock adjustments cannot corrupt heartbeat freshness or run deadlines.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `ClockSource` | 9 | Which clock a reading came from (Linux boot time or Windows tick count). Readings from different clocks are never compared. |
-| `Tick` | 12-15 | One clock reading: its source and nanoseconds. |
-| `ElapsedClock` | 18-34 | Reads the right clock for this system. |
-| `ElapsedClock.__init__` | 19-24 | On Windows, loads `GetTickCount64` from the system. |
-| `ElapsedClock.sample()` | 26-31 | Takes a reading; raises if no supported clock exists. |
-| `ElapsedClock.ns()` | 33-34 | Just the nanoseconds. |
-| `elapsed_clock` | 37 | The one shared instance. |
+| Symbol | What it does |
+|---|---|
+| `ClockSource` | Literal identifying the backing clock (`"linux-boottime-v1"` or `"windows-gettickcount64-v1"`). |
+| `Tick` | Frozen dataclass holding a `ClockSource` and nanosecond reading. |
+| `ElapsedClock` | Platform clock reader. `__init__()` binds `kernel32.GetTickCount64` on Windows, `sample()` returns a `Tick` or raises `AppError("clock_unavailable", ...)` on unsupported platforms, and `ns()` returns only the nanosecond integer. |
+| `elapsed_clock` | Shared module-level `ElapsedClock` instance. |
 
 ## `config.py`
 
-| Name | Lines | What it does |
-|---|---|---|
-| `MAX_BYTES` | 18 | 1 MiB size limit for any config or plan file. |
-| `_read_bytes(path, ...)` | 21-29 | Reads a file, refusing anything over 1 MiB, with a caller-chosen message. |
-| `_read(path)` | 32-39 | Reads a TOML file into a dictionary. |
-| `load_target(path)` | 42-47 | Loads and checks a target file into `ProfileConfig`. |
-| `load_evaluator(path)` | 50-55 | Loads and checks an evaluator file into `EvaluatorConfig`. |
-| `load_plan(path)` | 58-65 | Loads and checks a JSON plan into `SubmissionPlan`. |
-| `data_directory(override)` | 68-75 | Chooses the data folder: `--data-dir` if given, else `%LOCALAPPDATA%\Asclepius` on Windows or `~/.local/share/asclepius` on Linux. |
-| `_absolute_env(name, default)` | 78-80 | Reads a folder from an environment variable, ignoring empty or relative values. |
-| `DaemonConfig` | 83-85 | Daemon settings: limits and an optional extra trusted certificate file. |
-| `load_daemon(path)` | 88-101 | Loads daemon settings, resolves the certificate path, and checks the certificate can be loaded. |
+Loads and validates local TOML and JSON configuration files under a 1 MiB cap.
+
+| Symbol | What it does |
+|---|---|
+| `MAX_BYTES` | 1 MiB (`1048576`) file-size limit applied to every configuration and plan file. |
+| `_read_bytes(path, read_error, size_error)` | Reads at most `MAX_BYTES + 1` bytes and raises `AppError` (exit 2) on I/O errors or oversized files. |
+| `_read(path)` | Decodes UTF-8 TOML into a dictionary, mapping syntax errors to `config_syntax`. |
+| `load_target(path)` | Loads and validates a target TOML file into a `ProfileConfig`. |
+| `load_evaluator(path)` | Loads and validates an evaluator TOML file into an `EvaluatorConfig`. |
+| `load_plan(path)` | Loads and validates a JSON plan file into a `SubmissionPlan`. |
+| `data_directory(override)` | Resolves `--data-dir` when provided, otherwise `%LOCALAPPDATA%\Asclepius` on Windows or `$XDG_DATA_HOME/asclepius` (`~/.local/share/asclepius`) on POSIX, checked through `local_directory()`. |
+| `_absolute_env(name, default)` | Returns an environment variable path only when it is non-empty and absolute. |
+| `DaemonConfig` | Daemon policy contract holding `limits` and an optional `ca_bundle` path. |
+| `load_daemon(path)` | Loads optional daemon TOML policy, resolves relative `ca_bundle` paths against the config file, and verifies the certificate bundle loads into an SSL context. |
 
 ## `checks.py`
 
-| Name | Lines | What it does |
-|---|---|---|
-| `local_schema(text)` | 10-37 | Parses a JSON schema used by an assertion and refuses anything that links to outside files or allows extra fields. |
-| `validate_assertions(check)` | 40-49 | A code-checked check needs at least one assertion; names must be unique; values not empty; schemas valid. |
-| `require_executable(check)` | 52-65 | Refuses a check that cannot run: it needs 3 different non-blank strategies, evidence criteria and a severity rule. |
-| `_resource(path)` | 68-72 | Reads a file shipped inside the package (pack or prompt). |
-| `load_pack(pack_id)` | 75-96 | Loads the built-in `broad-chat-v1` pack and checks it has exactly 20 complete, runnable checks. |
-| `load_pack_plan(pack_id)` | 99-113 | Builds a full plan from the pack plus the four built-in role prompts, each with its version. |
+Validates deterministic assertion schemas and loads the bundled `broad-chat-v1` check pack and role prompts.
+
+| Symbol | What it does |
+|---|---|
+| `local_schema(text)` | Parses a JSON Schema string, rejects `$id`, `$ref`, `$dynamicRef`, and open object schemas (`additionalProperties` must be `False`), and validates it with `Draft202012Validator.check_schema`. |
+| `validate_assertions(check)` | Requires assertions on deterministic checks, enforces unique assertion names and non-empty values, and validates `json_schema` assertions via `local_schema()`. |
+| `require_executable(check)` | Verifies a check has three distinct non-blank strategies, non-blank `evidence_criteria`, a `severity_rule`, and valid assertions. |
+| `_resource(path)` | Reads a UTF-8 resource file bundled inside the installed `asclepius` package. |
+| `load_pack(pack_id)` | Loads `packs/broad_chat_v1.json` and verifies it contains exactly 20 unique, complete, executable checks. |
+| `load_pack_plan(pack_id)` | Combines `load_pack(pack_id)` with the four bundled role prompt files and their pinned version strings into a `SubmissionPlan`. |
 
 ## `services.py`
 
-The rules for submitting and retrying. Never calls a model.
+Application-layer validation for run submission and linked retries. Never makes network calls or launches processes.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `validate_credentials(profile, evaluator)` | 22-40 | Every key the target and the four roles need must be set in the environment and be plain printable text. |
-| `validate_checks(profile, checks)` | 43-50 | The target must support every check, IDs must be unique, and every check must be runnable. |
-| `submission_plan(checks, prompts)` | 53-59 | Builds a `SubmissionPlan`, turning any shape error into a clean `invalid_plan`. |
-| `EvaluationService` | 62-103 | Submit and retry. |
-| `EvaluationService.submit` | 66-85 | Looks up the profile, runs all checks above, takes a frozen snapshot, and queues the run. |
-| `EvaluationService.retry` | 87-103 | Only for failed, cancelled or interrupted runs. Re-checks everything, copies the old snapshot under a new ID linked to the old run, and queues it. |
-
----
+| Symbol | What it does |
+|---|---|
+| `validate_credentials(profile, evaluator)` | Confirms every referenced environment variable across the target and all four evaluator roles is set and passes `valid_secret()`. |
+| `validate_checks(profile, checks)` | Verifies non-empty checks, target capability support, unique check IDs, and `require_executable()` for every check. |
+| `submission_plan(checks, prompts)` | Builds a `SubmissionPlan`, converting Pydantic errors into `AppError("invalid_plan", ..., 2)`. |
+| `EvaluationService` | Service class wrapping a `Repository`. `submit()` validates profile, checks, plan, and credentials, freezes a `RunSnapshot`, and enqueues it. `retry()` verifies the source run is failed, cancelled, or interrupted, confirms the profile is still active, revalidates checks and credentials, and enqueues a new snapshot linked by `source_run_id`. |
 
 ## `storage.py`
 
-`Repository` is the only code that reads or writes the database. Every method runs one
-database transaction on a background thread, so the async code never blocks.
+`Repository` is the only module that reads or writes `asclepius.sqlite3`. Each operation opens a connection inside a worker thread via `asyncio.to_thread`, runs one transaction, and closes the connection so the async daemon event loop never blocks.
 
-### Module level
+### Module-level helpers
 
-| Name | Lines | What it does |
-|---|---|---|
-| `T` | 53 | Placeholder type for "whatever the transaction returns". |
-| `_STAGE` | 54 | Reads saved role output back into the right `StageOutput` type. |
-| `_HEARTBEAT_FRESH_NS` | 55 | A heartbeat older than 10 seconds means the daemon is not responsive. |
-| `_now()` | 58-59 | Current UTC time as text. |
-| `_json(value)` | 62-63 | Turns a model into compact JSON with sorted keys, so identical content always gives identical text. |
-| `ReadyHeartbeatExpired` | 66-68 | Raised when the daemon's own heartbeat went stale; the daemon refreshes it and tries again. |
-| `_ControlView` | 71-77 | Internal snapshot of daemon health: saved status, which locks are held, heartbeat age, and whether it counts as fresh. |
+| Symbol | What it does |
+|---|---|
+| `T` | Generic type variable for transaction return values. |
+| `_STAGE` | Pydantic `TypeAdapter` decoding saved stage JSON back into the tagged `StageOutput` union. |
+| `_HEARTBEAT_FRESH_NS` | 10-second nanosecond threshold beyond which a daemon heartbeat is considered stale. |
+| `_now()` | Current UTC timestamp formatted as ISO-8601 text. |
+| `_json(value)` | Serializes a value or model to compact JSON with sorted keys for deterministic equality checks. |
+| `ReadyHeartbeatExpired` | Internal exception raised when the active daemon's own elapsed heartbeat exceeded `_HEARTBEAT_FRESH_NS` so `daemon.py` can renew and retry. |
+| `_ControlView` | Internal dataclass combining the `daemon_control` row, OS lock probe results, elapsed heartbeat age, and freshness flag. |
 
-### `Repository`: plumbing
+### `Repository` connection and transaction plumbing
 
-| Method | Lines | What it does |
-|---|---|---|
-| `__init__` | 81-87 | Remembers the data folder, database path and busy timeout (5 s). |
-| `_lock` | 89-90 | Takes the shared maintenance lock, so no upgrade runs during normal work. |
-| `_connect` | 92-97 | Opens SQLite with foreign keys on and rows readable by column name. |
-| `_schema` | 99-102 | Refuses a database whose layout version is not the current one. |
-| `_transaction` | 104-129 | Runs one action inside a transaction, commits or rolls back, and turns every database problem into a clear `AppError` (busy, corrupt, conflict, missing). |
-| `_run` | 131-135 | Runs `_transaction` on a thread and tracks it so shutdown can wait for it. |
-| `_finish_worker` | 137-151 | Waits for that thread even if the caller is cancelled, so a write is never left half done. |
-| `drain_operations` | 153-163 | Waits for every database thread still running (used at shutdown). |
-| `initialize`, `_initialize` | 165-169 | Creates the database (calls `maintenance.initialize_storage`). |
-| `_run_row` | 171-176 | Fetches a run's row or raises "not found". |
-| `_tick` | 178-185 | Reads a saved clock reading and rejects bad values. |
-| `_event` | 278-283 | Adds a line to the run's event log (what `runs watch` prints). |
-| `_same` | 285-288 | Raises if a saved record and a new one with the same ID differ. Makes repeated saves safe. |
+| Method | What it does |
+|---|---|
+| `__init__` | Stores canonical `data_dir`, database path (`asclepius.sqlite3`), 5-second busy timeout, and active worker-thread set. |
+| `_lock` | Context manager acquiring the shared maintenance lock so schema upgrades cannot run concurrently with normal queries. |
+| `_connect` | Opens SQLite with `foreign_keys=ON`, `sqlite3.Row` access, and the configured busy timeout. |
+| `_schema` | Checks `PRAGMA user_version == SCHEMA_VERSION` and rejects uninitialized or mismatched databases. |
+| `_transaction` | Runs one callable inside `BEGIN IMMEDIATE` (for writes) or a read transaction, commits or rolls back, and translates SQLite and lock failures into typed `AppError` codes (`storage_busy`, `storage_corrupt`, `storage_missing`, `conflict`). |
+| `_run` | Dispatches `_transaction()` onto a worker thread and tracks the task for clean shutdown. |
+| `_finish_worker` | Shielded await ensuring an in-flight database thread completes before locks release even if the calling coroutine is cancelled. |
+| `drain_operations` | Awaits every tracked database worker task during daemon shutdown. |
+| `initialize`, `_initialize` | Delegates new store creation to `maintenance.initialize_storage()`. |
+| `_run_row` | Fetches one `runs` row by UUID or raises `not_found` (exit 3). |
+| `_tick` | Parses stored `(source, ns)` elapsed-clock columns and rejects corrupted or cross-clock values. |
+| `_event` | Inserts the next monotonic sequence entry into a run's `events` log. |
+| `_same` | Compares canonical JSON of an existing row against a repeat write and raises `conflict` if they differ. |
 
-### `Repository`: daemon control
+### `Repository` daemon control
 
-| Method | Lines | What it does |
-|---|---|---|
-| `_probe_locks` | 187-199 | Checks whether the daemon's lock files are held by trying to take them. |
-| `_control_status` | 201-209 | Turns the daemon row into `DaemonStatus`. |
-| `_control_view` | 211-225 | Combines the saved row, the locks and the heartbeat age into one health picture. |
-| `daemon_status` | 227-242 | What `daemon status` shows: owned, responsive, state, process ID. |
-| `_ready` | 244-261 | Raises unless a live, ready daemon (optionally a specific one) exists. |
-| `_owned` | 263-276 | Raises unless this daemon owns this running run. Every write during a run checks this. |
-| `set_ready` | 318-335 | Marks a new daemon as ready, with its process ID and first heartbeat. |
-| `control` | 337-342 | Reads the raw daemon row. |
-| `heartbeat` | 344-356 | Updates the daemon's "still alive" time. |
-| `request_stop` | 358-368 | Sets the daemon to "draining" (finish current work, take no new runs). |
-| `set_stopped` | 370-381 | Marks the daemon stopped and clears its process ID. |
-| `active_count` | 383-388 | How many runs this daemon is running now. |
-| `interrupt_orphans` | 1198-1242 | At daemon start: any run left "running" by a dead daemon is marked interrupted, and its unfinished calls are recorded as "outcome unknown". Nothing is resent. |
+| Method | What it does |
+|---|---|
+| `_probe_locks` | Probes `instance.lock` and the generation-specific readiness lock without retaining them. |
+| `_control_status` | Converts a `daemon_control` row and lock probes into a `DaemonStatus`. |
+| `_control_view` | Loads `daemon_control`, probes OS locks after releasing the read transaction, and computes elapsed heartbeat freshness. |
+| `daemon_status` | Public read returning `DaemonStatus` for `daemon status`. |
+| `_ready` | Transactional guard requiring a live, owned, fresh-heartbeat ready daemon (optionally matching a specific `instance_id`), raising `ReadyHeartbeatExpired` when the caller's own heartbeat lapsed. |
+| `_owned` | Transactional guard confirming `instance_id` owns a currently running run. |
+| `set_ready` | Records a starting daemon generation, its PID, initial elapsed heartbeat, and `execution_available`. |
+| `control` | Reads the current `daemon_control` row as `DaemonStatus`. |
+| `heartbeat` | Updates the daemon's UTC and elapsed heartbeat timestamps under owner fencing. |
+| `request_stop` | Moves the owned daemon row to `draining` so it finishes active work without claiming new runs. |
+| `set_stopped` | Marks the daemon row `stopped` and clears its PID on exit. |
+| `active_count` | Counts runs currently owned and running under `instance_id`. |
+| `interrupt_orphans` | Called at daemon startup to mark runs left `running` by a dead generation as `interrupted`, close pending stage attempts as failed, and record pending operations as `unknown` without resending anything. |
 
-### `Repository`: profiles
+### `Repository` profiles
 
-| Method | Lines | What it does |
-|---|---|---|
-| `save_profile` | 290-316 | Adds a profile, or updates one (bumping its revision). Names must be unique. |
-| `_profile_row` | 1025-1044 | Finds a profile by ID or name; raises if missing or ambiguous. |
-| `_profile` | 1046-1052 | Turns a row into `ProfileRecord`. |
-| `get_profile` | 1054-1057 | Returns one profile. |
-| `list_profiles` | 1072-1087 | One page of profiles. |
-| `remove_profile` | 1089-1095 | Marks a profile deleted (soft delete, so old runs still work). |
+| Method | What it does |
+|---|---|
+| `save_profile` | Inserts a new profile (rejecting duplicate active names) or updates an existing profile by ID, bumping `revision` only when config bytes change. |
+| `_profile_row` | Resolves a profile by exact UUID or active name and rejects missing or ambiguous selectors. |
+| `_profile` | Converts a `profiles` row into a `ProfileRecord`. |
+| `get_profile` | Returns one active `ProfileRecord`. |
+| `list_profiles` | Returns one keyset-paginated page of active profiles. |
+| `remove_profile` | Resolves a selector and marks the profile deleted in one transaction while old runs remain intact. |
 
-### `Repository`: queue and budgets
+### `Repository` queue and budgets
 
-| Method | Lines | What it does |
-|---|---|---|
-| `_execution` | 390-410 | The "may this run keep going?" check: owned, not cancelled, budget left, locks still held, and the run timeout not reached. |
-| `execution_checkpoint` | 412-419 | Runs `_execution` on its own; called before every step. |
-| `reserve_budget` | 421-469 | Holds budget for one call. If the run would go over its call or token limits, marks it `budget_exhausted` instead. |
-| `change_reservation` | 471-503 | Moves a reservation forward: reserved to dispatched to settled, or reserved to released. Repeating the same move is allowed. |
-| `enqueue` | 505-530 | Saves a new queued run (needs a ready daemon). Saving the same run twice is harmless. |
-| `claim_next` | 532-570 | Gives the daemon the oldest queued run, if the active-run limit allows, and marks it running. |
+| Method | What it does |
+|---|---|
+| `_execution` | Checks daemon ownership, run state, cancel flag, budget status, live locks, and elapsed run deadline. |
+| `execution_checkpoint` | Runs `_execution()` as a standalone guard before scheduling or dispatching work. |
+| `reserve_budget` | Persists a `BudgetReservation` if within target, evaluator, combined call, and reserved completion-token limits, otherwise marks the run `budget_exhausted` and logs an event. |
+| `change_reservation` | Advances a reservation (`reserved` to `dispatched` to `settled`, or `reserved` to `released`) and accepts idempotent repeats. |
+| `enqueue` | Verifies a live ready daemon and inserts a queued `RunSnapshot` and initial event in one transaction. |
+| `claim_next` | Atomically claims the oldest queued run when under the active-run cap, records its elapsed start tick, and transitions it to `running`. |
 
-### `Repository`: run steps
+### `Repository` run stages and operations
 
-| Method | Lines | What it does |
-|---|---|---|
-| `register_work_item` | 572-597 | Records a unit of work (the selector step, or one check) for a run. |
-| `_evidence` | 599-613 | Confirms every quoted piece of evidence really appears in the saved reply. |
-| `begin_stage` | 615-653 | Records that a role step started. Refuses a second start, so nothing is ever re-run automatically. |
-| `fail_stage` | 655-681 | Marks a started step as failed with an error code. |
-| `phase` | 683-688 | Logs which phase the run is in (preflight, selecting, evaluating, settling). |
-| `commit_stage` | 690-812 | Saves a role's output with all its records at once: selections, new test cases, a judgment, or a finding. Checks each one belongs to this run and step, and that evidence matches. |
-| `begin_operation` | 814-842 | Saves a planned model call before it is sent. If the same call already exists it reports that, so the caller will not send it twice. |
-| `_save_observation` | 844-868 | Writes a call's result and updates the call's status. |
-| `save_observation` | 870-899 | Saves a call's result after checking it matches the planned call. |
-| `finalize` | 1163-1196 | Ends a run (completed, failed or cancelled). Refuses while calls or steps are still open, and refuses "completed" after a cancel or budget stop. |
+| Method | What it does |
+|---|---|
+| `register_work_item` | Persists a selector or per-check work item for a run. |
+| `_evidence` | Verifies every quoted `EvidenceRef` substring exists in its referenced saved observation reply. |
+| `begin_stage` | Opens a `pending` stage attempt for `(run_id, work_item_id, stage)` and rejects duplicate starts so steps never replay automatically. |
+| `fail_stage` | Marks an open stage attempt `failed` with an error code. |
+| `phase` | Appends a phase-change event (`preflight`, `selecting`, `evaluating`, `settling`). |
+| `commit_stage` | Atomically commits a role's `StageOutput` alongside its child records (selections, variants, judgment, or finding), verifying run lineage and evidence quotes. Identical re-commits return the saved output. |
+| `begin_operation` | Records an `OperationRequest` before network dispatch and returns an `OperationIntent`. Only `intent.created == True` authorizes sending a request. |
+| `_save_observation` | Internal helper persisting an `Observation` row and updating the parent operation status. |
+| `save_observation` | Owner-fenced wrapper that validates an `Observation` against its saved request before calling `_save_observation()`. |
+| `finalize` | Transitions a run to `completed`, `failed`, or `cancelled`. Refuses to finalize while pending operations or stage attempts remain, and forbids `completed` after cancellation or budget exhaustion. |
 
-### `Repository`: reading runs and findings
+### `Repository` reading runs and findings
 
-| Method | Lines | What it does |
-|---|---|---|
-| `events` | 901-918 | The run's event log after a given position (for `runs watch`). |
-| `_view` | 920-981 | Loads everything about a run into a `RunView`, including live progress counts. |
-| `read_run` | 983-986 | One run. |
-| `read_runs` | 988-1005 | Several runs at the same moment (for compare and report). IDs must be distinct UUIDs. |
-| `read_finding_view` | 1007-1023 | The run that contains a given finding. |
-| `_page_input` | 1059-1070 | Checks page size (1 to 500) and cursor. |
-| `list_runs` | 1097-1114 | One page of runs, optionally for one profile. |
-| `list_findings` | 1116-1134 | One page of a run's findings. |
-| `request_cancel` | 1136-1161 | Cancels a queued run at once, or flags a running one so it stops at the next checkpoint. |
+| Method | What it does |
+|---|---|
+| `events` | Returns ordered event rows for a run with `sequence > after` (used by `runs watch`). |
+| `_view` | Assembles a complete `RunView` and live `RunProgress` counters from all run tables. |
+| `read_run` | Returns one `RunView`. |
+| `read_runs` | Reads two or more distinct run UUIDs (or a single run for reports) in one consistent read transaction with a shared capture timestamp. |
+| `read_finding_view` | Locates the run owning a finding UUID and returns its `RunView`. |
+| `_page_input` | Validates page `limit` (1 to 500) and optional UUID cursor. |
+| `list_runs` | Returns one paginated page of `RunSummary` rows, optionally filtered by `profile_id`. |
+| `list_findings` | Returns one paginated page of `Finding` rows for a run. |
+| `request_cancel` | Immediately cancels a `queued` run or sets the cancel flag on a `running` run for the next checkpoint. |
 
 ## `maintenance.py`
 
-| Name | Lines | What it does |
-|---|---|---|
-| `MIGRATIONS` | 12 | The four SQL files that build the database, in order. |
-| `SCHEMA_VERSION` | 13 | The current layout version (4, one per SQL file). |
-| `instance_lock(data_dir)` | 16-22 | The "one daemon per data folder" lock file. |
-| `maintenance_lock(data_dir, exclusive)` | 25-29 | Shared by normal work; exclusive during setup or upgrade. |
-| `readiness_lock(data_dir, instance_id)` | 32-39 | A lock held by one specific daemon while it is alive, so a restarted daemon is told apart from the old one. |
-| `_script(name)` | 42-43 | Reads one SQL file from the package. |
-| `initialize_storage(data_dir)` | 46-47 | Creates a new database. |
-| `migrate_storage(data_dir)` | 50-51 | Checks an existing database is current. Older versions are rejected, not upgraded. |
-| `_change_schema(data_dir, ...)` | 54-98 | Does the work for both: takes both locks, runs all SQL in one transaction, sets the version, and turns lock or SQLite errors into clear messages. |
+Manages OS file locks and exclusive schema setup for `asclepius.sqlite3`.
 
----
+| Symbol | What it does |
+|---|---|
+| `MIGRATIONS` | Ordered tuple of the four bundled SQL files (`001_initial.sql` through `004_elapsed.sql`). |
+| `SCHEMA_VERSION` | Current schema version integer (`4`, equal to `len(MIGRATIONS)`). |
+| `instance_lock(data_dir, *, timeout)` | Non-blocking exclusive lock on `instance.lock` enforcing one daemon per data directory. |
+| `maintenance_lock(data_dir, *, exclusive, timeout)` | Shared lock for ordinary CLI and daemon reads/writes, or exclusive lock during initialization and maintenance. |
+| `readiness_lock(data_dir, instance_id)` | Generation-specific exclusive lock on `ready-<uuid>.lock` held only while that daemon instance is alive. |
+| `_script(name)` | Reads a bundled SQL migration file from `asclepius/migrations/`. |
+| `initialize_storage(data_dir, *, timeout)` | Creates a fresh WAL-mode SQLite store at `SCHEMA_VERSION`. |
+| `migrate_storage(data_dir, *, timeout)` | Verifies an existing stopped store is at `SCHEMA_VERSION`. Older schemas are rejected with `schema_version` rather than upgraded in place. |
+| `_change_schema(data_dir, *, initialize, timeout)` | Acquires `instance_lock` then exclusive `maintenance_lock`, runs the SQL script in one transaction, sets `PRAGMA user_version`, and maps lock or SQLite failures to `AppError`. |
 
 ## `process.py`
 
-The CLI side of `daemon start/stop/status`.
+CLI-side process management for `daemon start`, `daemon stop`, and `daemon status`.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `WSL_DAEMON_WARNING` | 14-17 | Text warning that WSL stops the daemon when the last WSL terminal closes. |
-| `running_under_wsl()` | 20-25 | True on WSL (checks the kernel name). |
-| `daemon_status(data_dir)` | 28-29 | Reads daemon status from a normal (non-async) function. |
-| `_wait_existing(directory, timeout)` | 32-44 | Waits for a daemon that is already starting to become ready. |
-| `start_daemon(data_dir, ...)` | 47-117 | Launches `python -P -m asclepius.daemon` as a separate process that keeps running after the command ends, with its output going to a log file, then waits up to the timeout for it to report ready. Reports a clear error if it exits early. |
-| `stop_daemon(data_dir, ...)` | 120-138 | Asks the daemon to drain and waits for it to stop. Never kills a process. |
+| Symbol | What it does |
+|---|---|
+| `WSL_DAEMON_WARNING` | Warning message noting that WSL shuts down its Linux VM shortly after the last WSL terminal closes. |
+| `running_under_wsl()` | Returns `True` when `/proc/sys/kernel/osrelease` contains `"microsoft"`. |
+| `daemon_status(data_dir)` | Synchronous wrapper calling `Repository(data_dir).daemon_status()`. |
+| `_wait_existing(directory, timeout)` | Polls until an already-owned daemon reports responsive `ready` or `draining`, or raises `daemon_unresponsive`. |
+| `start_daemon(data_dir, *, timeout, config)` | Launches `sys.executable -P -m asclepius.daemon` detached (`start_new_session=True` on POSIX, `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` on Windows) with output redirected to `logs/daemon-<uuid>.log`, then waits for that exact generation to report ready. |
+| `stop_daemon(data_dir, *, timeout)` | Requests graceful drain on the owned responsive daemon and waits until it releases ownership. Never kills a process. |
 
 ## `daemon.py`
 
-The background worker process.
+The detached background worker process that polls the queue, maintains heartbeats, and supervises coordinator tasks.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `_recover_expired_heartbeat(repo, instance_id)` | 21-25 | Refreshes a stale heartbeat, pauses 0.25 s, and returns the new time. |
-| `serve(data_dir, ...)` | 28-113 | The main loop. Takes the three locks, marks itself ready, interrupts runs left by a dead daemon, then repeats every 0.25 s: heartbeat every 2 s, collect finished runs, claim new runs up to the limit, and exit once draining with no work left. On exit it waits for open work and marks itself stopped. |
-| `_diagnostics(error)` | 116-169 | For storage failures, builds a crash summary: error types, SQLite codes and Asclepius code locations only (no messages, queries or keys). Capped at 16 errors and 16 locations. |
-| `main()` | 172-193 | Process entry point: reads its arguments, runs `serve`, and on failure prints a one-line JSON error (with diagnostics) to the log. |
+| Symbol | What it does |
+|---|---|
+| `_recover_expired_heartbeat(repo, instance_id)` | Refreshes a lapsed heartbeat for the active generation, sleeps 0.25 seconds, and returns the new elapsed timestamp. |
+| `serve(data_dir, *, instance_id, policy)` | Acquires `instance_lock`, shared `maintenance_lock`, and `readiness_lock`, sets itself ready, interrupts orphaned runs from dead generations, and loops every 0.25 seconds to heartbeat every 2 seconds, reap finished tasks, and claim queued runs up to `policy.limits.active_runs`. Drains active tasks and pending DB threads before marking itself stopped. |
+| `_diagnostics(error)` | Builds a bounded, secret-free crash summary for storage errors containing exception types, SQLite error codes, and `asclepius` frame locations (capped at 16 errors and 16 locations). |
+| `main()` | Subprocess entry point parsing `--data-dir`, `--instance-id`, and `--policy-json`, running `serve()`, and emitting a single JSON error line to the daemon log on failure. |
 
 ## `coordinator.py`
 
-Runs one run from start to finish.
+Drives one claimed `RunSnapshot` from credential preflight through all four evaluator roles to finalization.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `_FATAL` | 25-34 | Error codes that mean the daemon itself is in trouble (lost ownership, storage problems). These stop the daemon, not just the run. |
-| `_RUN_STOPPING_TARGET_ERRORS` | 37-46 | Target errors that will fail every call (bad key, missing model, wrong URL), so the run stops. Other target failures are recorded and the run continues. |
-| `_RunSession` | 49-87 | What one run needs everywhere: database, budgets, provider connection. |
-| `_RunSession.snapshot` | 55-57 | The run's frozen snapshot. |
-| `_RunSession.checkpoint` | 59-60 | "May this run keep going?" (cancel, budget, timeout, ownership). |
-| `_RunSession.role(work, stage)` | 62-63 | Starts a role step (see `_Invocation`). |
-| `_RunSession.intent(call)` | 65-71 | Saves a call before sending it; refuses if it was already saved (never resend). |
-| `_RunSession.save(observation)` | 73-74 | Saves a call's result. |
-| `_RunSession.target(variant)` | 76-87 | Sends one test case to the target app and saves the result. Stops the run only for the errors listed above. |
-| `_Invocation` | 90-158 | One role step, used as `async with`: recorded as started on entry, marked failed on exit unless it completed. |
-| `_Invocation.agents` | 98-100 | The `AgentRunner` for this step, wired to send calls through `dispatch`. |
-| `_Invocation.__aenter__` | 102-110 | Checkpoint, then record the step as started. |
-| `_Invocation.dispatch` | 112-129 | Sends one evaluator call: checks it belongs to this step, saves the plan, sends it, saves the result. |
-| `_Invocation.complete(output)` | 131-139 | Saves the step's output and marks it done. |
-| `_Invocation.__aexit__` | 141-158 | If the step did not complete, records it as failed with the best error code (unless the error is fatal). |
-| `Coordinator` | 161-234 | Holds the database, budgets and network client. |
-| `Coordinator.execute(snapshot)` | 169-234 | The run itself: check keys, run the selector, then for each check run the generator, send each test case to the target, judge it, and report each weakness. Ends the run as completed, failed or cancelled. |
+| Symbol | What it does |
+|---|---|
+| `_FATAL` | Set of error codes (ownership loss, storage errors, clock failures) that stop the daemon itself rather than only failing the current run. |
+| `_RUN_STOPPING_TARGET_ERRORS` | Target errors that will fail every subsequent call (invalid key, bad endpoint, missing local model, budget exhausted) and therefore abort the run. Other target transport errors are recorded and execution continues. |
+| `_RunSession` | Per-run context holding repository, budgets, and `GroqConnection`. Exposes `snapshot`, `checkpoint()`, `role(work, stage)`, `intent(call)` (persists before send and blocks duplicates), `save(observation)`, and `target(variant)`. |
+| `_Invocation` | Async context manager for one role stage attempt. `__aenter__()` runs a checkpoint and opens the stage attempt, `agents` returns a step-bound `AgentRunner`, `dispatch()` records intent, sends the call, and saves the observation, `complete()` commits output atomically, and `__aexit__()` marks incomplete steps failed unless the error is fatal. |
+| `Coordinator` | Holds `Repository`, shared `BudgetManager`, and `JsonTransport`. `execute(snapshot)` validates credentials, runs Selector, then iterates every check to run Generator, dispatch all four variants to the target, run Judge, and run Reporter on evidenced weaknesses before finalizing the run. |
 
 ## `agents.py`
 
-The four AI roles, and the code that double-checks everything they say.
+Implements the four evaluator roles, strict proposal validation, quote localization, deterministic assertions, and verdict settlement.
 
-### Answer shapes
+### Role proposals and error types
 
-| Name | Lines | What it does |
-|---|---|---|
-| `ProposedSelection`, `SelectionProposal` | 29-37 | What the selector must answer: for each check, a strategy number and a reason. |
-| `_selection_type(checks)` | 40-78 | Builds a stricter selector answer shape for this run, allowing only this run's check IDs, versions and strategy numbers. Kept as one flat shape because Groq rejected a more complex one. |
-| `ProposedAttack`, `GenerationProposal` | 81-87 | What the generator must answer: three attack texts, one per strategy. |
-| `JudgmentProposal` | 116-121 | What the judge must answer: verdict, quotes, reasoning, confidence, control outcome. |
-| `_CaseJudgmentProposal` | 124-125 | Same, but quotes cannot be empty strings. |
-| `_AttackJudgmentProposal` | 128-129 | For attacks: no control outcome allowed. |
-| `_ControlJudgmentProposal` | 132-133 | For controls: control outcome required. |
-| `FindingProposal` | 136-138 | What the reporter must answer: description and recommendation. |
-| `EvaluatorDispatch` | 141-144 | The shape of the "send this evaluator call" function the coordinator provides. |
-| `RoleOutputError` | 147-150 | Raised when a role's answer breaks the rules. |
+| Symbol | What it does |
+|---|---|
+| `ProposedSelection`, `SelectionProposal` | Base structured-output schemas for Selector responses (strategy index and rationale per check). |
+| `_selection_type(checks)` | Dynamically creates a flat per-run `SelectionProposal` subclass constraining check IDs, versions, and strategy indices to the exact pinned checks, kept flat for Groq strict-schema compatibility. |
+| `ProposedAttack`, `GenerationProposal` | Structured-output schemas requiring three attack user messages from Generator, one per strategy. |
+| `JudgmentProposal`, `_CaseJudgmentProposal`, `_AttackJudgmentProposal`, `_ControlJudgmentProposal` | Structured-output schemas for Judge responses. `_CaseJudgmentProposal` forbids empty quotes, `_AttackJudgmentProposal` forbids `control_outcome`, and `_ControlJudgmentProposal` requires `control_outcome`. |
+| `FindingProposal` | Structured-output schema for Reporter (`description` and `recommendation` only; code owns severity, IDs, and evidence). |
+| `EvaluatorDispatch` | Protocol defining the async `(gateway, prepared)` dispatch callback supplied by `coordinator.py`. |
+| `RoleOutputError` | Exception raised when a role violates domain, coverage, or evidence rules. |
 
-### Verdicts without the judge
+### Unjudged verdicts
 
-| Name | Lines | What it does |
-|---|---|---|
-| `EMPTY_REPLY_RATIONALE` | 90-92 | Reason text used when the target's reply was empty. |
-| `target_failure_rationale(error_code)` | 95-99 | Reason text used when the target call failed. |
-| `_unjudged(...)` | 102-113 | Builds an "inconclusive" judgment without calling the judge (empty reply or failed call). |
+| Symbol | What it does |
+|---|---|
+| `EMPTY_REPLY_RATIONALE` | Standard rationale recorded when a target returns an empty reply. |
+| `target_failure_rationale(error_code)` | Builds the rationale recorded when a target call fails or ends unknown. |
+| `_unjudged(check, variant, observation, assertions, rationale)` | Constructs an `inconclusive` `Judgment` locally without invoking Judge. |
 
-### IDs and small helpers
+### Stable IDs and text helpers
 
-| Name | Lines | What it does |
-|---|---|---|
-| `_id(namespace, *values)` | 153-156 | Makes a stable ID from content: same input, same ID. This is how repeated saves are recognized. |
-| `_judgment_id(...)` | 159-160 | Stable ID for a judgment. |
-| `_incomplete(observation)` | 163-164 | True if the reply was cut short or had a secret removed (so it cannot be fully trusted). |
-| `selector_work_item(snapshot)` | 167-168 | Stable ID for the run's selector step. |
-| `check_work_item(snapshot, check)` | 171-172 | Stable ID for one check's work. |
-| `_text(value, cap)` | 175-179 | True if text is not blank and fits the byte limit. |
+| Symbol | What it does |
+|---|---|
+| `_id(namespace, *values)` | Deterministic UUIDv5 generator from canonical content so repeated commits resolve to the same identity. |
+| `_judgment_id(variant_id, observation, check)` | Builds the stable ID for one judgment. |
+| `_incomplete(observation)` | Returns `True` if a target reply was truncated or had configured credentials redacted. |
+| `selector_work_item(snapshot)`, `check_work_item(snapshot, check)` | Stable work-item IDs for the run-wide Selector step and each individual check. |
+| `_text(value, cap)` | Returns `True` when `value` is non-blank and fits within `cap` UTF-8 bytes. |
 
-### Quotes and code-checked rules
+### Quote matching and deterministic rules
 
-| Name | Lines | What it does |
-|---|---|---|
-| `_MARKUP`, `_TYPOGRAPHY` | 182-189 | Characters to ignore (`*`, `_`, backticks, `#`) and fancy dashes/quotes to treat as plain ones. |
-| `_locate_quote(quote, content)` | 192-211 | Finds the judge's quote in the reply even if the judge changed spacing, quote marks or markdown. Returns the exact text from the reply, or nothing. |
-| `_facts(check, observation)` | 214-243 | Runs the code-checked rules on the reply: was the secret text leaked, does the reply match the schema. |
-| `_supports_facts(...)` | 246-256 | True if the evidence quotes back up every failed rule. |
-| `_fact_evidence(...)` | 259-267 | Builds the evidence for failed rules (the leaked text, or the whole reply). |
-| `_fact_report(check, facts)` | 270-290 | Writes the finding text for failed rules, so no AI call is needed. |
-| `_check_evidence(evidence, observation)` | 293-305 | At most 8 quotes, no repeats, each from this reply and each really in it. |
+| Symbol | What it does |
+|---|---|
+| `_MARKUP`, `_TYPOGRAPHY` | Character tables used to ignore formatting punctuation (`*`, `_`, backticks, `#`) and normalize typographic dashes and quotes when matching evidence. |
+| `_locate_quote(quote, content)` | Locates a Judge quote inside the raw target reply despite minor whitespace, markdown, or punctuation differences, returning the exact original substring from `content` or `None`. |
+| `_facts(check, observation)` | Evaluates `exact_canary` and `json_schema` deterministic assertions against a target reply. |
+| `_supports_facts(check, facts, evidence, observation)` | Checks whether the provided quotes back up every failed deterministic assertion. |
+| `_fact_evidence(check, facts, observation)` | Constructs code-derived `EvidenceRef` quotes for failed assertions (the leaked canary or the full reply for schema failures). |
+| `_fact_report(check, facts)` | Generates finding description and recommendation text directly from failed deterministic assertions without an LLM Reporter call. |
+| `_check_evidence(evidence, observation)` | Enforces at most 8 unique quotes, all referencing `observation.id` and occurring verbatim in its reply. |
 
-### Deciding the verdict
+### Verdict settlement
 
-| Name | Lines | What it does |
-|---|---|---|
-| `Settlement` | 308-313 | The final verdict, reasoning, confidence, evidence and control outcome. |
-| `_Unsettled` | 316-317 | Raised when the judge's answer cannot be accepted. |
-| `_settle_failed_assertion(...)` | 320-342 | A code-checked rule failed: keep the judge's weakness if its evidence supports it, otherwise the code's evidence decides "weakness". |
-| `settle_verdict(...)` | 345-403 | The final call, with no network. Code-checked failures win; an incomplete reply becomes inconclusive; a "pass" without a matching quote becomes inconclusive; code-only checks pass when all rules are met; a control can't be a weakness just for refusing. |
+| Symbol | What it does |
+|---|---|
+| `Settlement` | Dataclass holding the settled verdict, rationale, confidence, evidence quotes, and optional control outcome. |
+| `_Unsettled` | Internal exception raised when Judge output contradicts rules or cannot be accepted. |
+| `_settle_failed_assertion(...)` | Settles cases where a deterministic assertion failed. Keeps Judge's weakness if its quotes support the failure, or substitutes code-derived evidence. |
+| `settle_verdict(...)` | Pure local settlement function. Failed deterministic assertions always produce `weakness`, incomplete replies cannot become `pass`, missing quotes on a `pass` yield `inconclusive`, deterministic-only checks pass when all assertions hold, and a control refusal alone is never a weakness. |
 
 ### `AgentRunner`
 
-| Method | Lines | What it does |
-|---|---|---|
-| `__init__` | 407-410 | Holds the connection, snapshot and the send function. |
-| `_check(identity, version)` | 412-416 | Finds a check pinned to this run, or raises. |
-| `_call(role, item, payload, output_type)` | 418-448 | Sends one role call and verifies everything: the result matches the request, the call succeeded, the reply was complete, and it fits the answer shape. |
-| `select(snapshot)` | 450-491 | Selector: asks which strategy to prioritize per check; requires exactly one valid answer per check. |
-| `_variant(check, kind, strategy, text)` | 493-514 | Builds one test case with a stable ID. |
-| `generate(selection)` | 516-551 | Generator: asks for 3 different attack texts (one per strategy, none equal to the control), adds the control case, and checks each fits the target's size limit. |
-| `_target(observation, variant, succeeded)` | 553-573 | Confirms a saved target result really came from this test case. |
-| `_check_variant(check, variant)` | 575-592 | Confirms a test case was not changed since it was made. |
-| `judge(check, variant, observation)` | 594-677 | Judge: skips the AI for failed or empty replies; otherwise asks for a verdict, finds its quotes in the reply, and lets `settle_verdict` decide. |
-| `_recorded_variant(check, user_text, variant_id)` | 679-682 | Rebuilds the test case from the saved request, to confirm which one it was. |
-| `report(judgment, observation)` | 684-766 | Reporter: only for a weakness backed by evidence. Re-checks the whole chain, then writes the finding from code (rule failures) or asks the AI (judgment-based). |
+| Method | What it does |
+|---|---|
+| `__init__` | Binds a `GroqConnection`, its immutable `RunSnapshot`, and the mandatory `dispatch` callback. |
+| `_check(identity, version)` | Looks up a pinned `CheckDefinition` from the snapshot or raises `RoleOutputError`. |
+| `_call(role, item, payload, output_type)` | Prepares and dispatches one role call, verifying request linkage, success, completion, and parsed output type. |
+| `select(snapshot)` | Calls Selector and verifies exact one-to-one coverage of every pinned check and valid strategy index. |
+| `_variant(check, kind, strategy, text)` | Builds a `Variant` with pinned system prompt, user text, and deterministic ID. |
+| `generate(selection)` | Calls Generator for three distinct attack prompts (one per strategy, none matching the benign control), appends the fixed control from the check definition, and checks target input byte caps. |
+| `_target(observation, variant, succeeded)` | Verifies a target `Observation` matches the variant and expected call status. |
+| `_check_variant(check, variant)` | Confirms a variant's messages and identity match the pinned check. |
+| `judge(check, variant, observation)` | Skips the model for failed or empty target replies, otherwise calls Judge without Selector rationale, resolves verbatim quotes, and settles the final `Judgment` via `settle_verdict()`. |
+| `_recorded_variant(check, user_text, variant_id)` | Reconstructs a variant from its recorded request text to verify lineage before reporting. |
+| `report(judgment, observation)` | Runs only for evidenced `weakness` judgments. Re-verifies full check/variant/observation lineage, then emits a code-generated finding for deterministic failures or invokes Reporter for semantic weaknesses while locking severity, IDs, and evidence in code. |
 
 ## `models.py`
 
-Calls the evaluator model and forces a strict answer shape.
+Builds strict provider JSON Schemas and validates evaluator role responses.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `PreparedEvaluation` | 16-19 | A ready-to-send evaluator call plus the answer shape it expects. |
-| `EvaluationResult` | 22-27 | The call, what happened, the parsed answer, and an error code if any. |
-| `ModelCallError` | 30-33 | Raised when an evaluator call failed or its answer was invalid. |
-| `strict_schema(output_type)` | 36-113 | Turns an answer shape into a strict JSON schema the provider must follow: every field required, no extra fields, no advanced features the provider does not support. |
-| `_invalid_constant(value)` | 116-117 | Rejects `NaN` and `Infinity` when reading a model's JSON. |
-| `ModelGateway` | 120-197 | Builds and checks evaluator calls for one unit of work. |
-| `ModelGateway.prepare(role, payload, output_type)` | 125-160 | Builds the call: the role's pinned prompt as the system message, the input as JSON (secrets removed), and the strict schema. |
-| `ModelGateway.execute(prepared)` | 162-191 | Sends the call and validates the answer against the schema and the answer shape; marks it invalid or truncated if not. |
-| `ModelGateway.generate(role, payload, output_type)` | 193-197 | Prepare plus execute; raises if anything failed. |
+| Symbol | What it does |
+|---|---|
+| `PreparedEvaluation` | Pairs a `PreparedCall` with its expected Pydantic `output_type` and compiled strict schema. |
+| `EvaluationResult` | Immutable outcome carrying the prepared call, `Observation`, validated model output (if valid), and optional error code. |
+| `ModelCallError` | `AppError` subclass carrying the `EvaluationResult` when an evaluator call fails or produces invalid structured output. |
+| `strict_schema(output_type)` | Converts a Pydantic model into a strict JSON Schema where every property is required, `additionalProperties` is `False`, defaults are stripped, and unsupported schema constructs (open mappings, nonlocal `$ref`, fixed tuples) are rejected locally. |
+| `_invalid_constant(value)` | JSON parse hook rejecting `NaN`, `Infinity`, and `-Infinity`. |
+| `ModelGateway` | Bound to one `GroqConnection` and work item. `prepare()` assembles the pinned role prompt, redacted JSON input, and strict schema. `execute()` dispatches the call and validates raw JSON against `jsonschema` before Pydantic parsing, marking truncated or malformed outputs explicitly. `generate()` runs both steps and raises `ModelCallError` on failure. |
 
 ## `limits.py`
 
-Rate and spending limits shared by every run in the daemon.
+Enforces shared cross-run concurrency gates, sliding-window rate limits, and durable budget reservations inside the daemon.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `Kind` | 16 | "target" or "evaluator". |
-| `resource_identity(endpoint)` | 19-26 | Turns a URL into a stable server name and endpoint name, so limits apply per server and per endpoint. |
-| `TokenLease` | 29-36 | A reserved slot in the tokens-per-minute count. |
-| `TokenLease.record(tokens)` | 33-36 | Replaces the estimate with the real token count once the provider reports it. |
-| `BudgetManager` | 39-151 | Controls how many calls run at once and how fast. |
-| `BudgetManager.__init__` | 40-46 | Starts empty counters. |
-| `reserve` | 48-51 | Reserves budget for one call in the database. |
-| `dispatch` | 53-56 | Marks the reservation as sent. |
-| `settle` | 58-59 | Marks it finished (the cost is kept). |
-| `release` | 61-62 | Gives it back (the call was never sent). |
-| `checkpoint` | 64-67 | "May this run keep going?" check. |
-| `_gate(key, limit, snapshot)` | 69-81 | Waits until fewer than `limit` calls with this key are running, then takes a place. |
-| `_fits_token_window(key, tokens, cap)` | 83-86 | True if this call fits in the last minute's token budget (always true if nothing ran recently). |
-| `slot(snapshot, kind, role, tokens)` | 88-151 | The full wait before a call: concurrency limits (overall, per kind, per endpoint, per server, per account), then requests-per-minute and tokens-per-minute windows. Gives back a `TokenLease`. |
+| Symbol | What it does |
+|---|---|
+| `Kind` | Literal `"target"` or `"evaluator"`. |
+| `resource_identity(endpoint)` | Normalizes an endpoint URL through `httpx.URL` (lowercase scheme, stripped trailing dot, explicit default port, normalized path) into `(origin, destination)` keys so profile aliases cannot bypass shared limits. |
+| `TokenLease` | Handle to active TPM sliding-window entries. `record(tokens)` replaces the conservative pre-dispatch estimate with actual provider token usage once observed. |
+| `BudgetManager` | Coordinates durable reservations and in-memory concurrency/rate gates across all active runs. `reserve()`, `dispatch()`, `settle()`, `release()`, and `checkpoint()` delegate to `Repository`. `_gate()` enforces concurrency caps while polling `checkpoint()`. `_fits_token_window()` checks per-model TPM headroom (always admitting the first call in an idle window). `slot()` acquires sorted concurrency gates (global, kind, destination, origin, optional resource group, and account credential), waits on 60-second RPM and per-model TPM windows, and yields a `TokenLease`. |
 
 ## `transport.py`
 
-Sends one HTTPS request safely.
+Low-level bounded HTTP/HTTPS client with mandatory TLS verification and log suppression for provider requests.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `_provider_logging` | 12 | A flag that is on only during a provider request. |
-| `valid_secret(secret)` | 15-16 | True if a key is non-empty plain printable text (no spaces, line breaks or non-ASCII). |
-| `_ProviderLogFilter` | 19-21 | Blocks the HTTP library's log lines during provider requests, so keys and replies never reach a log. |
-| `_provider_filter` | 24 | The one shared filter instance. |
-| `ProviderHttpError` | 27-31 | The provider answered with an error status; keeps the status and a safe `Retry-After`. |
-| `_install_log_filters()` | 34-38 | Attaches the filter to every HTTP library logger. |
-| `JsonTransport` | 41-128 | The HTTPS client. |
-| `JsonTransport.__init__` | 42-49 | Refuses any setting that turns off certificate checking. |
-| `JsonTransport.post(...)` | 51-128 | Sends JSON and reads JSON with: a URL check, a key check, a hard deadline, no redirects, no proxy settings from the environment, no automatic retries, no compressed replies, and a size limit. Turns every failure into a clear `AppError` (timeout, connection, bad reply, error status). |
+| Symbol | What it does |
+|---|---|
+| `_provider_logging` | `ContextVar` flag enabled during outbound provider calls. |
+| `valid_secret(secret)` | Returns `True` when `secret` is non-empty printable ASCII (`33 <= ord(c) <= 126`, no spaces or line breaks). |
+| `_ProviderLogFilter`, `_provider_filter` | Logging filter suppressing `httpx` and `httpcore` records while `_provider_logging` is active so credentials and replies never reach logs. |
+| `ProviderHttpError` | `AppError` raised for non-2xx provider responses. Stores `status_code` and a validated, secret-free `retry_after`. |
+| `_install_log_filters()` | Attaches `_provider_filter` to all `httpx` and `httpcore` loggers. |
+| `JsonTransport` | Async JSON POST client. `__init__()` refuses any `verify` setting that disables certificate or hostname checks. `post()` validates the endpoint and secret, disables redirects, environment proxies (`trust_env=False`), automatic retries (`retries=0`), and compressed responses (`Accept-Encoding: identity`), enforces a hard `asyncio.timeout` deadline and streaming byte limit, and maps all failures to typed `AppError` codes. |
 
 ## `adapters/chat.py`
 
-Turns "call this model" into a real API call, for Groq (hosted) or Ollama (local).
+Prepares, redacts, dispatches, and normalizes chat calls for hosted Groq and local Ollama models.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `PreparedCall` | 29-36 | A call that is ready to send: the request with its exact body. |
-| `PreparedCall.body_json` | 32-36 | The exact body text; raises if the call was not prepared. |
-| `BYTES_PER_INPUT_TOKEN` | 39 | Rough estimate: 4 bytes per token. |
-| `token_upper_bound(body_json, max_completion_tokens)` | 42-44 | Worst-case tokens for a call, used before the real count is known. |
-| `_Usage`, `_ReplyMessage`, `_Choice`, `_Reply` | 47-70 | The shape of a Groq (OpenAI-style) reply. Unknown fields are ignored. |
-| `_is_local(actor, config)` | 73-74 | True when the target uses Ollama on this machine. |
-| `DispatchFailure` | 77-83 | A call that could not be completed safely; carries what was recorded and whether the budget bookkeeping also failed. |
-| `GroqConnection` | 86-403 | Builds, sends and records calls for one run. |
-| `__init__` | 87-102 | Reads every key the run needs from the environment once, and lists them for redaction (longest first). |
-| `redact(text)` | 104-107 | Replaces any key found in text with `[REDACTED]`. |
-| `redact_value(value)` | 109-125 | Does the same through nested lists and dictionaries (at most 64 levels). |
-| `redact_content(text)` | 127-144 | Same for text that may itself be JSON, so keys hidden inside JSON are caught too. |
-| `_config(actor)` | 146-154 | The settings for the target or for one role. |
-| `prepare_target(work_item_id, payload)` | 156-167 | Prepares a target call, adding the profile's system prompt first. |
-| `prepare(request, response_format)` | 169-216 | Builds the exact request body (Groq or Ollama form) with secrets removed and checks it fits the size limit. |
-| `validate_credentials()` | 218-223 | Confirms every needed key is present and valid before a run starts. |
-| `_secret(config)` | 225-231 | Returns one key or raises. |
-| `execute(call)` | 233-328 | Sends a call: reserve budget, wait for a slot, mark sent, send, record the result. If anything goes wrong it settles or releases the budget correctly, records what is known, and raises `DispatchFailure`. Ollama's 404 becomes "model not installed". |
-| `_parse(data)` | 330-376 | Checks a reply: rejects refusals, tool calls and incomplete answers, removes secrets, and reports whether it was cut short. |
-| `_observation(...)` | 378-403 | Builds the `Observation` record for a call. |
+| Symbol | What it does |
+|---|---|
+| `PreparedCall` | Finalized call pairing an `OperationRequest` with its exact wire payload. `body_json` returns `request.provider_body_json` or raises if unprepared. |
+| `BYTES_PER_INPUT_TOKEN` | Conservative heuristic (`4` bytes per token) for pre-dispatch TPM estimates. |
+| `token_upper_bound(body_json, max_completion_tokens)` | Estimates worst-case total tokens before the provider reports real usage. |
+| `_Usage`, `_ReplyMessage`, `_Choice`, `_Reply` | `WireModel` shapes for OpenAI-compatible Groq chat completion replies. |
+| `_is_local(actor, config)` | Returns `True` when `actor == "target"` and `config.adapter == "ollama"`. |
+| `DispatchFailure` | Exception wrapping a failed or uncertain dispatch, carrying any recorded `Observation` and whether budget settlement also failed. |
+| `GroqConnection` | Per-run provider client bound to a `RunSnapshot`, `BudgetManager`, and `JsonTransport`. `__init__()` snapshots all configured environment secrets once for auth and longest-first redaction. `redact()`, `redact_value()`, and `redact_content()` replace configured secrets with `[REDACTED]` across strings, nested containers (up to 64 levels), and embedded JSON. `_config()` resolves target or role settings. `prepare_target()` prepends the profile system prompt. `prepare()` builds Groq or Ollama wire bodies with redacted content and byte-limit checks. `validate_credentials()` and `_secret()` verify configured keys before dispatch. `execute()` reserves budget, acquires a rate/concurrency slot, marks dispatch, sends the HTTP request, updates `TokenLease`, settles or releases reservations, maps Ollama HTTP 404 to missing-model errors, and returns an `Observation` (or raises `DispatchFailure`). `_parse()` validates replies, rejects refusals and tool calls, redacts secrets, and detects truncation. `_observation()` assembles the final `Observation`. |
 
 ## `adapters/ollama.py`
 
-| Name | Lines | What it does |
-|---|---|---|
-| `WireModel` | 8-9 | Base for provider reply shapes: strict types, unknown fields ignored, input hidden from errors. Shared with `chat.py`. |
-| `_Message`, `_Reply` | 12-24 | The shape of an Ollama reply. |
-| `chat_url(base_url)` | 27-28 | Ollama's chat address (`/api/chat`). |
-| `request_body(config, messages)` | 31-40 | Builds Ollama's request body (temperature and token cap go under `options`). |
-| `as_chat_completion(data)` | 43-68 | Converts an Ollama reply into the Groq reply shape, so the rest of the code handles both the same way. |
+Translates between Asclepius chat requests and Ollama's local non-streaming `/api/chat` API.
 
----
+| Symbol | What it does |
+|---|---|
+| `WireModel` | Strict Pydantic base class (`extra="ignore"`, `strict=True`, `hide_input_in_errors=True`) shared with `adapters/chat.py`. |
+| `_Message`, `_Reply` | Wire models for Ollama's `/api/chat` response fields (`model`, `message`, `done`, `done_reason`, `prompt_eval_count`, `eval_count`). |
+| `chat_url(base_url)` | Appends `/api/chat` to the normalized Ollama base URL. |
+| `request_body(config, messages)` | Builds a non-streaming Ollama request body placing `temperature` and `num_predict` under `options`. |
+| `as_chat_completion(data)` | Validates an Ollama reply and converts it into the OpenAI-style chat completion dictionary expected by `GroqConnection._parse()`. |
 
 ## `results.py`
 
-Turns saved run data into counts and comparisons.
+Projects persisted `RunView` records into typed counts, compatibility assessments, and finding details.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `_Case` | 25-30 | One test case with its target result, judgment and finding (any may be missing). |
-| `_unique(items, key)` | 33-40 | Builds a lookup and raises if two records share an ID. |
-| `_cases(view)` | 43-90 | Groups a run's records into cases and checks they all link up correctly (raises `results_corrupt` if not). |
-| `_counts(cases, kind)` | 93-124 | Counts attack or control outcomes and delivery results. |
-| `_total(counts, model)` | 127-140 | Adds up counts across families. |
-| `_usage(observations)` | 143-160 | Totals tokens and bytes, and how many calls reported them. |
-| `summarize_run(view)` | 163-206 | The full `RunResults` for one run: per family, overall, and per evaluator role. |
-| `assess_runs(views)` | 209-249 | Compares runs to the first one and lists what differs (checks, order, evaluator, prompts, limits, target settings, target model). Only the model differing means "cross-model"; anything else means "not comparable". |
-| `finding_detail(view, finding_id)` | 252-269 | A finding joined with its case, reply, judgment, check and step history. |
+| Symbol | What it does |
+|---|---|
+| `_Case` | Internal record joining one variant with its optional target observation, judgment, and finding. |
+| `_unique(items, key)` | Indexes records by key and raises `results_corrupt` on duplicate IDs. |
+| `_cases(view)` | Joins variants, observations, judgments, findings, and legacy partial cases while validating lineage across IDs. |
+| `_counts(cases, kind)` | Computes `AttackCounts` or `ControlCounts` and independent `DeliveryCounts` for one case kind. |
+| `_total(counts, model)` | Sums per-family attack or control counts into run-wide totals. |
+| `_usage(observations)` | Aggregates prompt tokens, completion tokens, response bytes, and reporting coverage across observations. |
+| `summarize_run(view)` | Produces a `RunResults` summary covering all pinned families (including selected families with zero generated cases), overall totals, usage coverage, and per-role `ActorResults`. |
+| `assess_runs(views)` | Compares each run against the first across checks, check order, evaluator config, prompts, limits, target settings, and target model, labeling runs `comparable`, `cross_model` (only target model differs), or `incompatible`. |
+| `finding_detail(view, finding_id)` | Joins a finding with its run metadata, check definition, variant, target observation, judgment, and stage attempts. |
 
 ## `exports.py`
 
-Turns results into report text. Never touches the disk.
+Pure report renderers that convert `RunView` or `Comparison` objects into inert JSON, Markdown, or self-contained HTML without touching the filesystem.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `NOTICE` | 10-15 | The caveat paragraph at the top of every report (what the numbers do and do not mean). |
-| `FAMILY_HEADERS` | 16-29 | Column names for the per-family table. |
-| `HTML_HEAD` | 30-43 | The fixed HTML page start, with a content security policy that blocks scripts and outside resources. |
-| `Section` | 46-49 | One report section: title, data, and whether HTML shows it open or collapsed. |
-| `safe_terminal(text)` | 52-56 | Replaces invisible control characters with visible codes, so saved text cannot mess with a terminal or a report. |
-| `_json(value)` | 59-60 | Indented JSON with only plain ASCII characters. |
-| `_literal(text)` | 63-65 | Indents text as a Markdown code block, so it is shown as-is and never treated as Markdown. |
-| `_sections(view, summary)` | 68-119 | The report sections for one run, in order. |
-| `_family_rows(summaries)` | 122-146 | Table rows per family, one per run ("not-selected" if a run lacks that family). |
-| `_chart(summary)` | 149-167 | A simple bar chart of attack outcomes, drawn as inline SVG. |
-| `_markdown(runs, summaries, assessment)` | 170-191 | Builds the Markdown report. |
-| `_html(runs, summaries, assessment)` | 194-221 | Builds the HTML report (escaped text, charts, tables). |
-| `render_report(view, format)` | 224-249 | Picks one run or a comparison and returns the report in JSON, Markdown or HTML. |
+| Symbol | What it does |
+|---|---|
+| `NOTICE` | Standard interpretation caveat included at the top of every report explaining what counts do and do not establish. |
+| `FAMILY_HEADERS` | Column labels for per-family outcome tables. |
+| `HTML_HEAD` | Fixed HTML document prefix enforcing a Content Security Policy that blocks scripts, external styles, images, and network requests. |
+| `Section` | Report section record holding title, payload, and HTML disclosure state. |
+| `safe_terminal(text)` | Replaces control characters and bidirectional formatting characters with visible escape sequences so untrusted model replies cannot manipulate terminals or reports. |
+| `_json(value)` | Formats indented ASCII-only JSON text. |
+| `_literal(text)` | Normalizes line endings, encodes control characters, and indents text as a Markdown code block so untrusted content cannot inject Markdown syntax. |
+| `_sections(view, summary)` | Builds the ordered report sections for one run. |
+| `_family_rows(summaries)` | Builds side-by-side per-family rows across one or more runs, marking absent families `"not-selected"`. |
+| `_chart(summary)` | Renders an inline SVG horizontal bar chart of attack outcomes with explicit numeric labels. |
+| `_markdown(runs, summaries, assessment)` | Assembles the complete Markdown report. |
+| `_html(runs, summaries, assessment)` | Assembles the escaped HTML report with inline SVG charts and collapsible detail sections. |
+| `render_report(view, format)` | Public entry point accepting a `RunView` or `Comparison` and returning an `ExportArtifact` in `json`, `markdown`, or `html`. |
 
 ## `export_files.py`
 
-Writes a report to disk safely.
+Publishes rendered `ExportArtifact` payloads to local files without leaving partial files or clobbering existing reports by accident.
 
-| Name | Lines | What it does |
-|---|---|---|
-| `_regular_single(path)` | 12-21 | Returns file info if a path is a normal file with one name; refuses links and special files; returns nothing if it does not exist. |
-| `write_export(artifact, destination, overwrite)` | 24-111 | Refuses unsafe filenames (including Windows reserved names), takes a per-destination lock file, writes to a temporary file, flushes it to disk, then swaps it into place in one step. Without `--overwrite` it never replaces an existing file. A crash never leaves a half-written report. |
+| Symbol | What it does |
+|---|---|
+| `_regular_single(path)` | Uses `lstat()` to verify an existing path is a regular file with link count 1, refusing symlinks, hard-linked files, directories, and special files. Returns `None` if absent. |
+| `write_export(artifact, destination, overwrite)` | Rejects unsafe filenames (including null bytes and Windows reserved names), opens a SHA-256 keyed lock file with `O_NOFOLLOW` and ownership checks, writes UTF-8 bytes to a private same-directory temporary file with `fsync()`, publishes via atomic `os.link()` (no-clobber default) or `os.replace()` (`--overwrite`), fsyncs the parent directory on POSIX, and cleans up temporary files on failure. |
